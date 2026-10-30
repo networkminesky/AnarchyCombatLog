@@ -1,0 +1,164 @@
+package anarchy.minesky.combatlog.manager;
+
+import anarchy.minesky.combatlog.AnarchyCombatLog;
+import anarchy.minesky.combatlog.api.AnarchyCombatAPI;
+import anarchy.minesky.combatlog.api.events.PlayerCombatTagEvent;
+import anarchy.minesky.combatlog.api.events.PlayerCombatUntagEvent;
+import anarchy.minesky.combatlog.util.FoliaLib;
+import anarchy.minesky.combatlog.util.MessageUtil;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+public class CombatManager implements AnarchyCombatAPI {
+
+    private final AnarchyCombatLog plugin;
+    private final Map<UUID, CombatTag> combatMap = new ConcurrentHashMap<>();
+    private FoliaLib.TaskCancellation taskHandle;
+
+    public CombatManager(AnarchyCombatLog plugin) {
+        this.plugin = plugin;
+        startActionBarTask();
+    }
+
+    @Override
+    public boolean isInCombat(UUID uuid) {
+        CombatTag tag = combatMap.get(uuid);
+        return tag != null && !tag.isExpired();
+    }
+
+    @Override
+    public boolean isInCombat(Player player) {
+        return player != null && isInCombat(player.getUniqueId());
+    }
+
+    @Override
+    public long getRemainingTimeSeconds(UUID uuid) {
+        CombatTag tag = combatMap.get(uuid);
+        return tag != null ? tag.getRemainingSeconds() : 0;
+    }
+
+    @Override
+    public Player getOpponent(UUID uuid) {
+        CombatTag tag = combatMap.get(uuid);
+        if (tag == null || tag.getOpponentUuid() == null) return null;
+        return Bukkit.getPlayer(tag.getOpponentUuid());
+    }
+
+    public CombatTag getTag(UUID uuid) {
+        return combatMap.get(uuid);
+    }
+
+    @Override
+    public void tagPlayer(Player player, Player opponent) {
+        if (player == null || !player.isOnline()) return;
+
+        int duration = plugin.getConfig().getInt("combat-time", 15);
+        PlayerCombatTagEvent event = new PlayerCombatTagEvent(player, opponent, duration);
+        Bukkit.getPluginManager().callEvent(event);
+
+        if (event.isCancelled()) return;
+
+        long expireTime = System.currentTimeMillis() + (event.getDurationSeconds() * 1000L);
+        UUID opponentUuid = (opponent != null) ? opponent.getUniqueId() : null;
+        String opponentName = (opponent != null) ? opponent.getName() : "Desconhecido";
+
+        combatMap.put(player.getUniqueId(), new CombatTag(opponentUuid, opponentName, expireTime));
+    }
+
+    @Override
+    public void untagPlayer(Player player) {
+        if (player == null) return;
+        removePlayer(player.getUniqueId(), PlayerCombatUntagEvent.UntagReason.PLUGIN);
+    }
+
+    public void removePlayer(UUID uuid, PlayerCombatUntagEvent.UntagReason reason) {
+        CombatTag removed = combatMap.remove(uuid);
+        if (removed != null) {
+            Player player = Bukkit.getPlayer(uuid);
+            if (player != null && player.isOnline()) {
+                Bukkit.getPluginManager().callEvent(new PlayerCombatUntagEvent(player, reason));
+                if (reason == PlayerCombatUntagEvent.UntagReason.EXPIRED) {
+                    String msg = plugin.getConfig().getString("messages.actionbar-out-of-combat");
+                    player.sendActionBar(MessageUtil.parse(msg, player, null));
+                }
+            }
+        }
+    }
+
+    private void startActionBarTask() {
+        this.taskHandle = FoliaLib.runRepeatingAsync(plugin, () -> {
+            long now = System.currentTimeMillis();
+            int totalDuration = plugin.getConfig().getInt("combat-time", 15);
+
+            for (Map.Entry<UUID, CombatTag> entry : combatMap.entrySet()) {
+                UUID uuid = entry.getKey();
+                CombatTag tag = entry.getValue();
+                Player player = Bukkit.getPlayer(uuid);
+
+                if (player == null || !player.isOnline()) continue;
+
+                if (tag.isExpired()) {
+                    FoliaLib.runOnEntity(plugin, player, () -> {
+                        removePlayer(uuid, PlayerCombatUntagEvent.UntagReason.EXPIRED);
+                    });
+                    continue;
+                }
+
+                long remainingSeconds = tag.getRemainingSeconds();
+                double remainingMillis = Math.max(0, tag.getExpireTimeMillis() - now);
+                double progress = remainingMillis / (totalDuration * 1000.0);
+
+                String progressBar = buildProgressBar(progress);
+                String template = plugin.getConfig().getString(
+                        "messages.actionbar-in-combat",
+                        "&c&lCOMBATE &8[%bars%&8] &f%time%s &7(%opponent%)"
+                );
+
+                String processed = template
+                        .replace("%bars%", progressBar)
+                        .replace("%time%", String.valueOf(remainingSeconds));
+
+                Component component = MessageUtil.parse(
+                        processed,
+                        player.getName(),
+                        player.getUniqueId().toString(),
+                        tag.getOpponentName(),
+                        tag.getOpponentUuid() != null ? tag.getOpponentUuid().toString() : ""
+                );
+
+                FoliaLib.runOnEntity(plugin, player, () -> {
+                    player.sendActionBar(component);
+                });
+            }
+        }, 250L, 250L);
+    }
+
+    private String buildProgressBar(double progress) {
+        int totalBars = plugin.getConfig().getInt("progress-bar.total-bars", 15);
+        String symbol = plugin.getConfig().getString("progress-bar.symbol", "|");
+        String activeColor = plugin.getConfig().getString("progress-bar.active-color", "&c");
+        String inactiveColor = plugin.getConfig().getString("progress-bar.inactive-color", "&7");
+
+        int activeBars = (int) Math.round(progress * totalBars);
+        if (activeBars > totalBars) activeBars = totalBars;
+        if (activeBars < 0) activeBars = 0;
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(activeColor);
+        for (int i = 0; i < activeBars; i++) sb.append(symbol);
+        sb.append(inactiveColor);
+        for (int i = activeBars; i < totalBars; i++) sb.append(symbol);
+
+        return sb.toString();
+    }
+
+    public void shutdown() {
+        if (taskHandle != null) taskHandle.cancel();
+        combatMap.clear();
+    }
+}

@@ -1,0 +1,78 @@
+# ========================================== #
+#          AnarchyCombatLog - Config         #
+# ========================================== #
+
+combat-time: 20
+
+progress-bar:
+  total-bars: 15
+  symbol: "|"
+  active-color: "&c"
+  inactive-color: "&7"
+
+# Configuração de som ao tentar usar comando bloqueado
+sound:
+  command-blocked:
+    enabled: true
+    # Sons recomendados: ENTITY_VILLAGER_NO, BLOCK_NOTE_BLOCK_BASS, ENTITY_ENDERMAN_TELEPORT
+    sound: "ENTITY_VILLAGER_NO"
+    volume: 1.0
+    pitch: 1.0
+
+messages:
+  # ActionBar (suporta {head:opponent}, %bars%, %time%, %opponent%)
+  actionbar-in-combat: "{head:opponent} %opponent% &7%time%s"
+
+  actionbar-out-of-combat: "&a✔ Você saiu de combate."
+
+  # Mensagem enviada no CHAT ao tentar usar comando bloqueado
+  chat-command-blocked: "&cVocê não pode usar comandos durante o combate!"
+
+  # Mensagem global de Quit:
+  # {head:player} -> Renderiza a cabeça do player que deslogou
+  # {head:opponent} -> Renderiza a cabeça do oponente
+  quit-broadcast: "{head:player}&f%player% desconectou em combate contra {head:opponent}%opponent% e morreu!"
+
+  reload-success: "&a[AnarchyCombatLog] Configuração recarregada com sucesso!"
+  no-permission: "&cVocê não tem permissão para usar este comando."
+
+# Lista de comandos que são bloqueados durante o combate (sem a barra "/")
+blocked-commands:
+  - spawn
+  - tpa
+  - tpaccept
+  - tpahere
+  - home
+  - warp
+  - lobby
+  - guild
+  - clan
+  - cla
+  - clã
+  - guilda
+  - perfil
+  - profile
+  - clas
+  - guildas
+  - guilds
+  - raid
+  - raids
+  - msguild
+  - msguilda
+  - rtp
+  - mundos
+  - terrenos
+  - salvos
+  - salvo
+  - warps
+  - fly
+  - event
+  - eventos
+  - go
+  - pwarp
+  - pw
+  - arena
+  - caixas
+  - playerwarps
+  - back
+  - wild

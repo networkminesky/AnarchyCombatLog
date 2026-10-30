@@ -1,0 +1,23 @@
+name: AnarchyCombatLog
+version: '${version}'
+
+main: anarchy.minesky.combatlog.AnarchyCombatLog
+api-version: '26.3'
+load: POSTWORLD
+folia-supported: true
+
+authors: [ Bruno C. ]
+
+commands:
+  anarchycombatlog:
+    description: Comando principal do AnarchyCombatLog
+    aliases: [combatlog, acl]
+    permission: anarchycombatlog.admin
+
+permissions:
+  anarchycombatlog.admin:
+    description: Permissão para recarregar as configurações.
+    default: op
+  anarchycombatlog.bypass:
+    description: Permissão para ignorar bloqueio de comandos em combate.
+    default: false
