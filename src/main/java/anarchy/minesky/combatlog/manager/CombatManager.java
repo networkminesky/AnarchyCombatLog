@@ -77,6 +77,10 @@ public class CombatManager implements AnarchyCombatAPI {
     }
 
     public void removePlayer(UUID uuid, PlayerCombatUntagEvent.UntagReason reason) {
+        removePlayer(uuid, reason, null);
+    }
+
+    public void removePlayer(UUID uuid, PlayerCombatUntagEvent.UntagReason reason, Player killVictim) {
         CombatTag removed = combatMap.remove(uuid);
         if (removed != null) {
             Player player = Bukkit.getPlayer(uuid);
@@ -85,6 +89,23 @@ public class CombatManager implements AnarchyCombatAPI {
                 if (reason == PlayerCombatUntagEvent.UntagReason.EXPIRED) {
                     String msg = plugin.getConfig().getString("messages.actionbar-out-of-combat");
                     player.sendActionBar(MessageUtil.parse(msg, player, null));
+                } else if (reason == PlayerCombatUntagEvent.UntagReason.KILL) {
+                    String victimName = killVictim != null ? killVictim.getName() : removed.getOpponentName();
+                    String victimUuid = killVictim != null
+                            ? killVictim.getUniqueId().toString()
+                            : (removed.getOpponentUuid() != null ? removed.getOpponentUuid().toString() : "");
+
+                    String template = plugin.getConfig().getString(
+                            "messages.actionbar-player-killed",
+                            "&aEliminou {head:opponent} &f%opponent%"
+                    );
+                    player.sendActionBar(MessageUtil.parse(
+                            template,
+                            player.getName(),
+                            player.getUniqueId().toString(),
+                            victimName,
+                            victimUuid
+                    ));
                 }
             }
         }

@@ -133,11 +133,26 @@ public class CombatListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerDeath(PlayerDeathEvent event) {
         Player victim = event.getEntity();
+
         if (combatManager.isInCombat(victim)) {
             combatManager.removePlayer(victim.getUniqueId(), PlayerCombatUntagEvent.UntagReason.DEATH);
+        }
+
+        Player killer = victim.getKiller();
+        if (killer == null || !combatManager.isInCombat(killer)) {
+            return;
+        }
+
+        CombatTag killerTag = combatManager.getTag(killer.getUniqueId());
+        if (killerTag == null || killerTag.getOpponentUuid() == null) {
+            return;
+        }
+
+        if (killerTag.getOpponentUuid().equals(victim.getUniqueId())) {
+            combatManager.removePlayer(killer.getUniqueId(), PlayerCombatUntagEvent.UntagReason.KILL, victim);
         }
     }
 }

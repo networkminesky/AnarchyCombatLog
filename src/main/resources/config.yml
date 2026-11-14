@@ -25,6 +25,9 @@ messages:
 
   actionbar-out-of-combat: "&a✔ Você saiu de combate."
 
+  # ActionBar ao eliminar o oponente em combate ({head:opponent}, %opponent% = jogador eliminado)
+  actionbar-player-killed: "&aEliminou {head:opponent} &f%opponent%"
+
   # Mensagem enviada no CHAT ao tentar usar comando bloqueado
   chat-command-blocked: "&cVocê não pode usar comandos durante o combate!"
 
