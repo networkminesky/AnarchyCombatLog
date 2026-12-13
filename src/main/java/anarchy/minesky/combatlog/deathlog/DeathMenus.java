@@ -1,0 +1,349 @@
+package anarchy.minesky.combatlog.deathlog;
+
+import anarchy.minesky.combatlog.AnarchyCombatLog;
+import anarchy.minesky.combatlog.deathlog.DeathModels.DeathDetail;
+import anarchy.minesky.combatlog.deathlog.DeathModels.DeathRow;
+import anarchy.minesky.combatlog.deathlog.InventoryBlob.Decoded;
+import anarchy.minesky.combatlog.util.MessageUtil;
+import anarchy.minesky.core.api.dialogapi.DialogResponse;
+import anarchy.minesky.core.api.dialogapi.MineSkyDialog;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.persistence.PersistentDataType;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BiConsumer;
+
+public final class DeathMenus implements Listener {
+
+    private final AnarchyCombatLog plugin;
+    private final DeathLogService service;
+    private final NamespacedKey actionKey;
+    private final NamespacedKey idKey;
+
+    public DeathMenus(AnarchyCombatLog plugin, DeathLogService service) {
+        this.plugin = plugin;
+        this.service = service;
+        this.actionKey = new NamespacedKey(plugin, "death_action");
+        this.idKey = new NamespacedKey(plugin, "death_id");
+    }
+
+    public void openList(Player player, String filter, int page) {
+        if (!player.hasPermission("anarchycombatlog.deathlog")) {
+            Texts.feedback(player, service.text("death-log.messages.no-permission", "&cVocê não tem permissão para ver logs de morte."));
+            return;
+        }
+        if (!service.logEnabled()) {
+            Texts.feedback(player, service.text("death-log.messages.disabled", "&cO log de mortes está desativado."));
+            return;
+        }
+        int safePage = Math.max(0, page);
+        int pageSize = service.pageSize();
+        String name = filter == null || filter.isBlank() ? null : filter.trim();
+        service.database().list(name, pageSize, safePage * pageSize).whenComplete((rows, error) -> player.getScheduler().run(plugin, task -> {
+            if (!player.isOnline()) {
+                return;
+            }
+            if (error != null || rows == null) {
+                Texts.feedback(player, service.text("death-log.messages.failed", "&cNão foi possível ler essa morte."));
+                return;
+            }
+            renderList(player, name, safePage, pageSize, rows);
+        }, null));
+    }
+
+    public void openDetail(Player player, long id, String filter, int page) {
+        service.database().detail(id).whenComplete((detail, error) -> player.getScheduler().run(plugin, task -> {
+            if (!player.isOnline()) {
+                return;
+            }
+            if (error != null || detail == null) {
+                Texts.feedback(player, service.text("death-log.messages.not-found", "&cEssa morte não existe mais."));
+                openList(player, filter, page);
+                return;
+            }
+            renderDetail(player, detail, filter, page);
+        }, null));
+    }
+
+    @EventHandler
+    public void onClick(InventoryClickEvent event) {
+        if (!(event.getView().getTopInventory().getHolder() instanceof DeathHolder holder)) {
+            return;
+        }
+        event.setCancelled(true);
+        if (!(event.getWhoClicked() instanceof Player player)) {
+            return;
+        }
+        if (event.getRawSlot() >= event.getView().getTopInventory().getSize()) {
+            return;
+        }
+        ItemStack item = event.getCurrentItem();
+        if (item == null || item.getType().isAir() || item.getItemMeta() == null) {
+            return;
+        }
+        String action = item.getItemMeta().getPersistentDataContainer().get(actionKey, PersistentDataType.STRING);
+        if (action == null) {
+            return;
+        }
+        if (!player.hasPermission("anarchycombatlog.deathlog")) {
+            player.closeInventory();
+            return;
+        }
+        switch (action) {
+            case "open" -> {
+                Long id = item.getItemMeta().getPersistentDataContainer().get(idKey, PersistentDataType.LONG);
+                if (holder instanceof ListHolder list && id != null) {
+                    openDetail(player, id, list.filter, list.page);
+                }
+            }
+            case "prev" -> {
+                if (holder instanceof ListHolder list && list.page > 0) {
+                    openList(player, list.filter, list.page - 1);
+                }
+            }
+            case "next" -> {
+                if (holder instanceof ListHolder list && list.hasNext) {
+                    openList(player, list.filter, list.page + 1);
+                }
+            }
+            case "filter" -> {
+                if (holder instanceof ListHolder list) {
+                    player.closeInventory();
+                    player.getScheduler().run(plugin, task -> showFilter(player, list.filter), null);
+                }
+            }
+            case "back" -> {
+                if (holder instanceof DetailHolder detail) {
+                    openList(player, detail.filter, detail.page);
+                }
+            }
+            case "restore" -> {
+                if (holder instanceof DetailHolder detail) {
+                    confirm(player, detail, "death-log.gui.confirm-restore-title", "&aRestaurar inventário",
+                            "death-log.gui.confirm-restore-body", "&7Substituir o inventário de &f%player%&7 por esta morte?",
+                            (staff, data) -> service.restore(staff, data));
+                }
+            }
+            case "copy" -> {
+                if (holder instanceof DetailHolder detail) {
+                    confirm(player, detail, "death-log.gui.confirm-copy-title", "&bCopiar inventário",
+                            "death-log.gui.confirm-copy-body", "&7Seu inventário será substituído pelo desta morte.",
+                            (staff, data) -> service.copyTo(staff, data.inventory()));
+                }
+            }
+            case "delete" -> {
+                if (holder instanceof DetailHolder detail) {
+                    confirm(player, detail, "death-log.gui.confirm-delete-title", "&cApagar morte",
+                            "death-log.gui.confirm-delete-body", "&7Apagar o log de &f%player%&7?",
+                            (staff, data) -> service.database().delete(data.id()).whenComplete((ok, error) -> staff.getScheduler().run(plugin, task -> {
+                                if (!staff.isOnline()) {
+                                    return;
+                                }
+                                Texts.feedback(staff, service.text("death-log.messages.deleted", "&eLog de morte apagado."));
+                                openList(staff, detail.filter, detail.page);
+                            }, null)));
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    @EventHandler
+    public void onDrag(InventoryDragEvent event) {
+        if (event.getView().getTopInventory().getHolder() instanceof DeathHolder) {
+            event.setCancelled(true);
+        }
+    }
+
+    private void renderList(Player player, String filter, int page, int pageSize, List<DeathRow> rows) {
+        ListHolder holder = new ListHolder(filter, page, rows.size() == pageSize);
+        String title = filter == null
+                ? service.text("death-log.gui.list-title", "&8Mortes recentes")
+                : Texts.fill(service.text("death-log.gui.list-title-player", "&8Mortes de &f%player%"), "%player%", filter);
+        Inventory inventory = Bukkit.createInventory(holder, 54, MessageUtil.parse(title));
+        holder.inventory = inventory;
+        for (int i = 0; i < rows.size() && i < pageSize && i < 45; i++) {
+            inventory.setItem(i, head(rows.get(i)));
+        }
+        if (rows.isEmpty()) {
+            inventory.setItem(22, button(Material.BARRIER, "none", 0L,
+                    service.text("death-log.gui.empty-name", "&7Nenhuma morte"),
+                    plugin.getConfig().getStringList("death-log.gui.empty-lore")));
+        }
+        if (page > 0) {
+            inventory.setItem(45, button(Material.ARROW, "prev", 0L, service.text("death-log.gui.previous", "&ePágina anterior"), List.of()));
+        }
+        inventory.setItem(49, button(Material.HOPPER, "filter", 0L, service.text("death-log.gui.filter", "&bFiltrar jogador"), List.of()));
+        if (holder.hasNext) {
+            inventory.setItem(53, button(Material.ARROW, "next", 0L, service.text("death-log.gui.next", "&ePróxima página"), List.of()));
+        }
+        player.openInventory(inventory);
+    }
+
+    private void renderDetail(Player player, DeathDetail detail, String filter, int page) {
+        DetailHolder holder = new DetailHolder(detail, filter, page);
+        String title = Texts.fill(service.text("death-log.gui.detail-title", "&8Morte de &f%player%"), "%player%", detail.playerName());
+        Inventory inventory = Bukkit.createInventory(holder, 54, MessageUtil.parse(title));
+        holder.inventory = inventory;
+        Decoded decoded = InventoryBlob.decode(detail.inventory());
+        if (decoded != null) {
+            inventory.setItem(1, decoded.armor[3]);
+            inventory.setItem(2, decoded.armor[2]);
+            inventory.setItem(3, decoded.armor[1]);
+            inventory.setItem(4, decoded.armor[0]);
+            inventory.setItem(5, decoded.offhand);
+            for (int slot = 9; slot < 36; slot++) {
+                inventory.setItem(slot, decoded.storage[slot]);
+            }
+            for (int slot = 0; slot < 9; slot++) {
+                inventory.setItem(36 + slot, decoded.storage[slot]);
+            }
+        }
+        inventory.setItem(0, button(Material.BOOK, "info", detail.id(),
+                service.text("death-log.gui.info-name", "&fInformações"),
+                filledLore("death-log.gui.info-lore", detail.playerName(), detail.killerName(), detail.cause(),
+                        detail.world(), detail.x(), detail.y(), detail.z(), detail.createdAt())));
+        inventory.setItem(45, button(Material.ARROW, "back", detail.id(), service.text("death-log.gui.back", "&7Voltar"), List.of()));
+        inventory.setItem(47, button(Material.LIME_DYE, "restore", detail.id(), service.text("death-log.gui.restore", "&aRestaurar para o jogador"), List.of()));
+        inventory.setItem(49, button(Material.CHEST, "copy", detail.id(), service.text("death-log.gui.copy", "&bCopiar para o meu inventário"), List.of()));
+        inventory.setItem(51, button(Material.BARRIER, "delete", detail.id(), service.text("death-log.gui.delete", "&cApagar morte"), List.of()));
+        player.openInventory(inventory);
+    }
+
+    private ItemStack head(DeathRow row) {
+        ItemStack item = new ItemStack(Material.PLAYER_HEAD);
+        ItemMeta meta = item.getItemMeta();
+        if (meta instanceof SkullMeta skull) {
+            skull.setOwningPlayer(Bukkit.getOfflinePlayer(row.playerId()));
+        }
+        meta.displayName(MessageUtil.parse(Texts.fill(service.text("death-log.gui.head-name", "&f%player%"), "%player%", row.playerName())));
+        meta.lore(components(filledLore("death-log.gui.head-lore", row.playerName(), row.killerName(), row.cause(),
+                row.world(), row.x(), row.y(), row.z(), row.createdAt())));
+        meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "open");
+        meta.getPersistentDataContainer().set(idKey, PersistentDataType.LONG, row.id());
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private ItemStack button(Material material, String action, long id, String name, List<String> lore) {
+        ItemStack item = new ItemStack(material);
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(MessageUtil.parse(name));
+        if (lore != null && !lore.isEmpty()) {
+            meta.lore(components(lore));
+        }
+        meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, action);
+        if (id > 0L) {
+            meta.getPersistentDataContainer().set(idKey, PersistentDataType.LONG, id);
+        }
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private List<String> filledLore(String path, String playerName, String killerName, String causeText, String world, double x, double y, double z, long createdAt) {
+        List<String> lines = plugin.getConfig().getStringList(path);
+        if (lines.isEmpty()) {
+            lines = List.of("&7Quando: &f%time%", "&7Causa: &f%cause%");
+        }
+        String killer = killerName == null || killerName.isBlank() ? "nenhum" : killerName;
+        String cause = causeText == null || causeText.isBlank() ? "desconhecida" : causeText;
+        List<String> filled = new ArrayList<>(lines.size());
+        for (String line : lines) {
+            filled.add(Texts.fill(line,
+                    "%player%", playerName,
+                    "%time%", service.formatTime(createdAt),
+                    "%cause%", cause,
+                    "%killer%", killer,
+                    "%world%", world,
+                    "%x%", Texts.num(x),
+                    "%y%", Texts.num(y),
+                    "%z%", Texts.num(z)
+            ));
+        }
+        return filled;
+    }
+
+    private List<Component> components(List<String> lines) {
+        List<Component> components = new ArrayList<>(lines.size());
+        for (String line : lines) {
+            components.add(MessageUtil.parse(line));
+        }
+        return components;
+    }
+
+    private void showFilter(Player player, String current) {
+        MineSkyDialog.builder(service.text("death-log.gui.filter-title", "&#7BED9FFiltrar mortes"))
+                .body(service.text("death-log.gui.filter-body", "&7Digite o nick. Vazio mostra o servidor inteiro."))
+                .textInput("player", service.text("death-log.gui.filter-input", "&fJogador"), "Nick", current == null ? "" : current)
+                .button(service.text("death-log.gui.filter-search", "&#7BED9FBuscar"), (BiConsumer<Player, DialogResponse>) (staff, response) -> {
+                    String name = response.getText("player", "").trim();
+                    openList(staff, name.isEmpty() ? null : name, 0);
+                })
+                .button(service.text("death-log.gui.filter-clear", "&7Servidor todo"), staff -> openList(staff, null, 0))
+                .show(player);
+    }
+
+    private void confirm(Player player, DetailHolder holder, String titlePath, String titleFallback, String bodyPath, String bodyFallback, BiConsumer<Player, DeathDetail> action) {
+        player.closeInventory();
+        String body = Texts.fill(service.text(bodyPath, bodyFallback), "%player%", holder.detail.playerName());
+        player.getScheduler().run(plugin, task -> MineSkyDialog.builder(service.text(titlePath, titleFallback))
+                .body(body)
+                .button(service.text("death-log.gui.confirm-yes", "&aConfirmar"), staff -> action.accept(staff, holder.detail))
+                .button(service.text("death-log.gui.confirm-no", "&cCancelar"), staff -> renderDetail(staff, holder.detail, holder.filter, holder.page))
+                .show(player), null);
+    }
+
+    private interface DeathHolder extends InventoryHolder {
+    }
+
+    private static final class ListHolder implements DeathHolder {
+        private final String filter;
+        private final int page;
+        private final boolean hasNext;
+        private Inventory inventory;
+
+        private ListHolder(String filter, int page, boolean hasNext) {
+            this.filter = filter;
+            this.page = page;
+            this.hasNext = hasNext;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static final class DetailHolder implements DeathHolder {
+        private final DeathDetail detail;
+        private final String filter;
+        private final int page;
+        private Inventory inventory;
+
+        private DetailHolder(DeathDetail detail, String filter, int page) {
+            this.detail = detail;
+            this.filter = filter;
+            this.page = page;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+}

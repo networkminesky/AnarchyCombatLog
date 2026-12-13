@@ -5,6 +5,10 @@ main: anarchy.minesky.combatlog.AnarchyCombatLog
 api-version: '26.3'
 load: POSTWORLD
 folia-supported: true
+depend: [AnarchyCore]
+
+libraries:
+  - org.xerial:sqlite-jdbc:3.49.1.0
 
 authors: [ Bruno C. ]
 
@@ -13,11 +17,25 @@ commands:
     description: Comando principal do AnarchyCombatLog
     aliases: [combatlog, acl]
     permission: anarchycombatlog.admin
+  deathlog:
+    description: Logs de morte do servidor
+    aliases: [mortes, dlog]
+  back:
+    description: Voltar para perto da última morte
+    aliases: [voltar]
 
 permissions:
   anarchycombatlog.admin:
     description: Permissão para recarregar as configurações.
     default: op
+    children:
+      anarchycombatlog.deathlog: true
+  anarchycombatlog.deathlog:
+    description: Ver, restaurar e apagar logs de morte.
+    default: op
+  anarchycombatlog.back:
+    description: Voltar para uma morte recente.
+    default: true
   anarchycombatlog.bypass:
     description: Permissão para ignorar bloqueio de comandos em combate.
     default: false

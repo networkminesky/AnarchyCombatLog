@@ -13,6 +13,10 @@ public class MessageUtil {
     private static final Pattern HEX_PATTERN = Pattern.compile("&#([a-fA-F0-9]{6})");
     private static final Pattern CUSTOM_HEAD_PATTERN = Pattern.compile("\\{head:([a-zA-Z0-9_]+)\\}", Pattern.CASE_INSENSITIVE);
 
+    public static Component parse(String text) {
+        return parse(text, "", "", "", "");
+    }
+
     public static Component parse(String text, Player player, Player opponent) {
         String playerName = player != null ? player.getName() : "Desconhecido";
         String playerUuid = player != null ? player.getUniqueId().toString() : "";

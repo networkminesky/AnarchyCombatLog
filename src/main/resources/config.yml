@@ -39,6 +39,94 @@ messages:
   reload-success: "&a[AnarchyCombatLog] Configuração recarregada com sucesso!"
   no-permission: "&cVocê não tem permissão para usar este comando."
 
+# Log de mortes (SQLite). Itens ficam 3 dias e são apagados depois disso.
+death-log:
+  enabled: true
+  retention-days: 3
+  purge-interval-minutes: 5
+  page-size: 21
+  gui:
+    list-title: "&8Mortes recentes"
+    list-title-player: "&8Mortes de &f%player%"
+    detail-title: "&8Morte de &f%player%"
+    head-name: "&f%player%"
+    head-lore:
+      - "&7Quando: &f%time%"
+      - "&7Causa: &f%cause%"
+      - "&7Killer: &f%killer%"
+      - "&7Mundo: &f%world% &8(%x%, %y%, %z%)"
+      - ""
+      - "&eClique para ver o inventário"
+    info-name: "&fInformações"
+    info-lore:
+      - "&7Jogador: &f%player%"
+      - "&7Quando: &f%time%"
+      - "&7Causa: &f%cause%"
+      - "&7Killer: &f%killer%"
+      - "&7Mundo: &f%world%"
+      - "&7Local: &f%x% %y% %z%"
+    previous: "&ePágina anterior"
+    next: "&ePróxima página"
+    filter: "&bFiltrar jogador"
+    filter-title: "&#7BED9FFiltrar mortes"
+    filter-body: "&7Digite o nick. Vazio mostra o servidor inteiro, inclusive offline."
+    filter-input: "&fJogador"
+    filter-search: "&#7BED9FBuscar"
+    filter-clear: "&7Servidor todo"
+    restore: "&aRestaurar para o jogador"
+    copy: "&bCopiar para o meu inventário"
+    delete: "&cApagar morte"
+    back: "&7Voltar"
+    empty-name: "&7Nenhuma morte"
+    empty-lore:
+      - "&7Nada encontrado nesse filtro."
+    confirm-restore-title: "&aRestaurar inventário"
+    confirm-restore-body: "&7Substituir o inventário de &f%player%&7 por esta morte?"
+    confirm-copy-title: "&bCopiar inventário"
+    confirm-copy-body: "&7Seu inventário será substituído pelo desta morte."
+    confirm-delete-title: "&cApagar morte"
+    confirm-delete-body: "&7Apagar o log de &f%player%&7? Isso não volta."
+    confirm-yes: "&aConfirmar"
+    confirm-no: "&cCancelar"
+  messages:
+    restored: "&aInventário de &f%player% &arestaurado."
+    copied: "&aInventário da morte copiado para você."
+    deleted: "&eLog de morte apagado."
+    player-offline: "&c%player% está offline. A restauração precisa do jogador online."
+    not-found: "&cEssa morte não existe mais."
+    disabled: "&cO log de mortes está desativado."
+    no-permission: "&cVocê não tem permissão para ver logs de morte."
+    failed: "&cNão foi possível ler essa morte."
+
+# Voltar para perto da morte. O ponto seguro é escolhido na hora da morte.
+back:
+  enabled: true
+  radius: 50
+  safe-attempts: 20
+  vertical-scan: 12
+  # Sem volta se morreu para outro jogador enquanto estava em combate.
+  deny-on-pvp: true
+  window-seconds: 3600
+  respawn-delay-ticks: 20
+  dialog:
+    title: "&#7BED9FVoltar para sua morte?"
+    body: "&7Você morreu em &f%world% &7(&f%x%&7, &f%y%&7, &f%z%&7).\n&7Quer ir para um local seguro a até &f%radius% &7blocos?"
+    yes: "&#7BED9FVoltar"
+    no: "&cFicar aqui"
+    coords-title: "&#7BED9FCoordenadas da morte"
+    coords-body: "&7Mundo: &f%world%\n&7X: &f%x%\n&7Y: &f%y%\n&7Z: &f%z%"
+    coords-close: "&7Fechar"
+  messages:
+    teleported: "&aVocê foi teleportado próximo da sua última morte. &e&nClique para ver as coordenadas exatas."
+    none: "&cVocê não tem uma morte recente para voltar."
+    pvp: "&cVocê não pode voltar: essa morte foi para outro jogador em combate."
+    disabled: "&cVoltar para a morte está desativado."
+    no-safe: "&cNão havia um local seguro perto dessa morte."
+    searching: "&7Ainda estamos marcando um local seguro. Tente de novo em instantes."
+    world: "&cO mundo dessa morte não está carregado."
+    fail: "&cNão foi possível teleportar."
+    no-permission: "&cVocê não tem permissão para usar /back."
+
 # Lista de comandos que são bloqueados durante o combate (sem a barra "/")
 blocked-commands:
   - spawn
