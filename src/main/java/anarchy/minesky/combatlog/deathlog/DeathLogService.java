@@ -5,6 +5,7 @@ import anarchy.minesky.combatlog.deathlog.DeathModels.BackTarget;
 import anarchy.minesky.combatlog.deathlog.DeathModels.DeathDetail;
 import anarchy.minesky.combatlog.deathlog.DeathModels.NewDeath;
 import anarchy.minesky.combatlog.deathlog.SafeSpotFinder.Spot;
+import anarchy.minesky.combatlog.util.DamageUtil;
 import anarchy.minesky.combatlog.util.FoliaLib;
 import anarchy.minesky.combatlog.util.MessageUtil;
 import anarchy.minesky.core.api.dialogapi.MineSkyDialog;
@@ -80,10 +81,10 @@ public final class DeathLogService {
             return;
         }
         Player victim = event.getEntity();
-        Player killer = victim.getKiller();
+        Player killer = DamageUtil.killer(victim, event.getDamageSource());
         boolean pvp = killer != null && !killer.getUniqueId().equals(victim.getUniqueId());
         boolean inCombat = plugin.getCombatManager().isInCombat(victim);
-        boolean blocked = backEnabled() && denyPvp() && pvp && inCombat;
+        boolean blocked = backEnabled() && denyPvp() && pvp;
 
         byte[] inventory;
         try {
@@ -100,7 +101,7 @@ public final class DeathLogService {
 
         Spot spot = null;
         if (backEnabled() && !blocked) {
-            spot = SafeSpotFinder.searchHere(location, radius(), attempts(), vertical());
+            spot = SafeSpotFinder.searchHere(location, radius(), minDistance(), attempts(), vertical());
         }
 
         NewDeath death = new NewDeath();
@@ -140,7 +141,7 @@ public final class DeathLogService {
         }
 
         if (backEnabled() && !blocked && spot == null) {
-            List<SafeSpotFinder.Column> columns = SafeSpotFinder.collectOutside(location, radius());
+            List<SafeSpotFinder.Column> columns = SafeSpotFinder.collectOutside(location, radius(), minDistance());
             if (!columns.isEmpty()) {
                 entry.pending = true;
                 entry.pendingTasks = columns.size();
@@ -459,7 +460,7 @@ public final class DeathLogService {
     }
 
     private boolean blocked(BackTarget target) {
-        return denyPvp() && target.pvp() && target.inCombat();
+        return denyPvp() && target.pvp();
     }
 
     private boolean denyPvp() {
@@ -468,6 +469,10 @@ public final class DeathLogService {
 
     private int radius() {
         return Math.min(256, Math.max(0, plugin.getConfig().getInt("back.radius", 50)));
+    }
+
+    private int minDistance() {
+        return Math.min(256, Math.max(0, plugin.getConfig().getInt("back.min-distance", 8)));
     }
 
     private int attempts() {

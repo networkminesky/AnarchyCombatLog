@@ -4,12 +4,12 @@ import anarchy.minesky.combatlog.AnarchyCombatLog;
 import anarchy.minesky.combatlog.api.events.PlayerCombatUntagEvent;
 import anarchy.minesky.combatlog.manager.CombatManager;
 import anarchy.minesky.combatlog.manager.CombatTag;
+import anarchy.minesky.combatlog.util.DamageUtil;
 import anarchy.minesky.combatlog.util.MessageUtil;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -34,14 +34,12 @@ public class CombatListener implements Listener {
     public void onPlayerDamage(EntityDamageByEntityEvent event) {
         if (!(event.getEntity() instanceof Player victim)) return;
 
-        Player damager = null;
-        if (event.getDamager() instanceof Player directAttacker) {
-            damager = directAttacker;
-        } else if (event.getDamager() instanceof Projectile projectile && projectile.getShooter() instanceof Player shooter) {
-            damager = shooter;
+        Player damager = DamageUtil.attacker(event.getDamager(), victim);
+        if (damager == null) {
+            damager = DamageUtil.attacker(event.getDamageSource(), victim);
         }
 
-        if (damager == null || damager.equals(victim)) return;
+        if (damager == null) return;
 
         combatManager.tagPlayer(victim, damager);
         combatManager.tagPlayer(damager, victim);
@@ -141,7 +139,7 @@ public class CombatListener implements Listener {
             combatManager.removePlayer(victim.getUniqueId(), PlayerCombatUntagEvent.UntagReason.DEATH);
         }
 
-        Player killer = victim.getKiller();
+        Player killer = DamageUtil.killer(victim, event.getDamageSource());
         if (killer == null || !combatManager.isInCombat(killer)) {
             return;
         }

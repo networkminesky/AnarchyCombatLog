@@ -20,7 +20,7 @@ public final class SafeSpotFinder {
     public record Spot(double x, double y, double z, float yaw) {
     }
 
-    public record Column(int x, int y, int z, double deathX, double deathZ) {
+    public record Column(int x, int y, int z, double deathX, double deathZ, int minDistance) {
     }
 
     private static final Set<Material> DANGER = EnumSet.of(
@@ -42,7 +42,7 @@ public final class SafeSpotFinder {
     private SafeSpotFinder() {
     }
 
-    public static Spot searchHere(Location death, int radius, int attempts, int vertical) {
+    public static Spot searchHere(Location death, int radius, int minDistance, int attempts, int vertical) {
         World world = death.getWorld();
         if (world == null) {
             return null;
@@ -50,12 +50,24 @@ public final class SafeSpotFinder {
         int tries = Math.min(24, Math.max(1, attempts));
         int scan = Math.min(16, Math.max(1, vertical));
         int reach = Math.min(256, Math.max(0, radius));
+        int minimum = reach <= 0 ? 0 : Math.min(reach, Math.max(0, minDistance));
         Border border = Border.of(world);
         int baseX = death.getBlockX();
         int baseY = death.getBlockY();
         int baseZ = death.getBlockZ();
         int used = 0;
-        int[] distances = reach <= 0 ? new int[] {0} : new int[] {0, 2, 5, 10, 18, Math.min(reach, 32), reach};
+        List<Integer> distances = new ArrayList<>();
+        if (minimum > 0) {
+            distances.add(minimum);
+        }
+        for (int distance : new int[] {0, 2, 5, 10, 18, Math.min(reach, 32), reach}) {
+            if (distance >= minimum && distance <= reach && !distances.contains(distance)) {
+                distances.add(distance);
+            }
+        }
+        if (distances.isEmpty()) {
+            distances.add(reach);
+        }
 
         for (int distance : distances) {
             int steps = distance == 0 ? 1 : 8;
@@ -67,7 +79,7 @@ public final class SafeSpotFinder {
                 if (!border.contains(x, z) || !Bukkit.isOwnedByCurrentRegion(world, x >> 4, z >> 4)) {
                     continue;
                 }
-                Spot spot = column(world, x, z, baseY, scan, death.getX(), death.getZ());
+                Spot spot = column(world, x, z, baseY, scan, death.getX(), death.getZ(), minimum);
                 if (spot != null) {
                     return spot;
                 }
@@ -76,13 +88,15 @@ public final class SafeSpotFinder {
         return null;
     }
 
-    public static List<Column> collectOutside(Location death, int radius) {
+    public static List<Column> collectOutside(Location death, int radius, int minDistance) {
         List<Column> columns = new ArrayList<>(3);
         World world = death.getWorld();
         if (world == null || radius <= 0) {
             return columns;
         }
         int reach = Math.min(256, radius);
+        int minimum = Math.min(reach, Math.max(0, minDistance));
+        double span = reach - minimum;
         Border border = Border.of(world);
         Set<Long> seen = new HashSet<>();
         ThreadLocalRandom random = ThreadLocalRandom.current();
@@ -91,7 +105,7 @@ public final class SafeSpotFinder {
         int baseZ = death.getBlockZ();
         for (int n = 0; n < 30 && columns.size() < 3; n++) {
             double angle = random.nextDouble() * Math.PI * 2.0;
-            double dist = Math.sqrt(random.nextDouble()) * reach;
+            double dist = minimum + Math.sqrt(random.nextDouble()) * span;
             int x = baseX + (int) Math.round(Math.cos(angle) * dist);
             int z = baseZ + (int) Math.round(Math.sin(angle) * dist);
             if (!border.contains(x, z)) {
@@ -103,7 +117,7 @@ public final class SafeSpotFinder {
             if (!seen.add(key) || Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ) || !world.isChunkLoaded(chunkX, chunkZ)) {
                 continue;
             }
-            columns.add(new Column(x, baseY, z, death.getX(), death.getZ()));
+            columns.add(new Column(x, baseY, z, death.getX(), death.getZ(), minimum));
         }
         return columns;
     }
@@ -116,7 +130,7 @@ public final class SafeSpotFinder {
             Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, () -> {
                 try {
                     if (world.isChunkLoaded(chunkX, chunkZ)) {
-                        Spot spot = column(world, column.x(), column.z(), column.y(), scan, column.deathX(), column.deathZ());
+                        Spot spot = column(world, column.x(), column.z(), column.y(), scan, column.deathX(), column.deathZ(), column.minDistance());
                         if (spot != null) {
                             onSpot.accept(spot);
                         }
@@ -128,7 +142,7 @@ public final class SafeSpotFinder {
         }
     }
 
-    private static Spot column(World world, int x, int z, int baseY, int scan, double deathX, double deathZ) {
+    private static Spot column(World world, int x, int z, int baseY, int scan, double deathX, double deathZ, int minDistance) {
         int min = Math.max(world.getMinHeight() + 1, baseY - scan);
         int max = Math.min(world.getMaxHeight() - 2, baseY + scan);
         if (world.getEnvironment() == World.Environment.NETHER) {
@@ -137,7 +151,7 @@ public final class SafeSpotFinder {
         for (int dy = 0; dy <= scan; dy++) {
             int down = baseY - dy;
             if (down >= min && down <= max) {
-                Spot spot = check(world, x, down, z, deathX, deathZ);
+                Spot spot = check(world, x, down, z, deathX, deathZ, minDistance);
                 if (spot != null) {
                     return spot;
                 }
@@ -147,7 +161,7 @@ public final class SafeSpotFinder {
             }
             int up = baseY + dy;
             if (up >= min && up <= max) {
-                Spot spot = check(world, x, up, z, deathX, deathZ);
+                Spot spot = check(world, x, up, z, deathX, deathZ, minDistance);
                 if (spot != null) {
                     return spot;
                 }
@@ -156,9 +170,18 @@ public final class SafeSpotFinder {
         return null;
     }
 
-    private static Spot check(World world, int x, int y, int z, double deathX, double deathZ) {
+    private static Spot check(World world, int x, int y, int z, double deathX, double deathZ, int minDistance) {
         if (world.getEnvironment() == World.Environment.NETHER && y >= 127) {
             return null;
+        }
+        double sx = x + 0.5;
+        double sz = z + 0.5;
+        if (minDistance > 0) {
+            double dx = sx - deathX;
+            double dz = sz - deathZ;
+            if (dx * dx + dz * dz < (double) minDistance * minDistance) {
+                return null;
+            }
         }
         Material below = world.getBlockAt(x, y - 1, z).getType();
         if (!below.isSolid() || DANGER.contains(below)) {
@@ -167,8 +190,6 @@ public final class SafeSpotFinder {
         if (!canOccupy(world.getBlockAt(x, y, z).getType()) || !canOccupy(world.getBlockAt(x, y + 1, z).getType())) {
             return null;
         }
-        double sx = x + 0.5;
-        double sz = z + 0.5;
         float yaw = (float) Math.toDegrees(Math.atan2(-(deathX - sx), deathZ - sz));
         return new Spot(sx, y, sz, yaw);
     }

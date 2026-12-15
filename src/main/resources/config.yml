@@ -102,9 +102,11 @@ death-log:
 back:
   enabled: true
   radius: 50
+  # Distância mínima do local da morte para o jogador não voltar em cima dos itens dropados.
+  min-distance: 20
   safe-attempts: 20
   vertical-scan: 12
-  # Sem volta se morreu para outro jogador enquanto estava em combate.
+  # Sem volta se morreu para outro jogador.
   deny-on-pvp: true
   window-seconds: 3600
   respawn-delay-ticks: 20
