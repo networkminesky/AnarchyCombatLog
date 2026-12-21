@@ -6,6 +6,7 @@ api-version: '26.3'
 load: POSTWORLD
 folia-supported: true
 depend: [AnarchyCore]
+softdepend: [AnarchyVanish, AnarchyTags]
 
 libraries:
   - org.xerial:sqlite-jdbc:3.49.1.0

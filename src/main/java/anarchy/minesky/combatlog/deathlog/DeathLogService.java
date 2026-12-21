@@ -5,6 +5,8 @@ import anarchy.minesky.combatlog.deathlog.DeathModels.BackTarget;
 import anarchy.minesky.combatlog.deathlog.DeathModels.DeathDetail;
 import anarchy.minesky.combatlog.deathlog.DeathModels.NewDeath;
 import anarchy.minesky.combatlog.deathlog.SafeSpotFinder.Spot;
+import anarchy.minesky.combatlog.manager.CombatQuitDeathTracker;
+import anarchy.minesky.combatlog.manager.CombatTag;
 import anarchy.minesky.combatlog.util.DamageUtil;
 import anarchy.minesky.combatlog.util.FoliaLib;
 import anarchy.minesky.combatlog.util.MessageUtil;
@@ -30,6 +32,7 @@ public final class DeathLogService {
     private final AnarchyCombatLog plugin;
     private final DeathDatabase database;
     private final DeathMenus menus;
+    private DeathDropTracker dropTracker;
     private final ConcurrentHashMap<UUID, Recent> recent = new ConcurrentHashMap<>();
     private FoliaLib.TaskCancellation purgeTask;
     private volatile DateTimeFormatter timeFormat = DateTimeFormatter.ofPattern("dd/MM HH:mm").withZone(ZoneId.systemDefault());
@@ -39,6 +42,10 @@ public final class DeathLogService {
         this.plugin = plugin;
         this.database = new DeathDatabase(plugin);
         this.menus = new DeathMenus(plugin, this);
+    }
+
+    public void setDropTracker(DeathDropTracker dropTracker) {
+        this.dropTracker = dropTracker;
     }
 
     public void start() {
@@ -81,9 +88,18 @@ public final class DeathLogService {
             return;
         }
         Player victim = event.getEntity();
+        CombatQuitDeathTracker.PendingCombatQuitDeath pendingQuit =
+                plugin.getQuitDeathTracker().peek(victim.getUniqueId());
         Player killer = DamageUtil.killer(victim, event.getDamageSource());
+        if (killer == null && pendingQuit != null && pendingQuit.killerId() != null) {
+            killer = org.bukkit.Bukkit.getPlayer(pendingQuit.killerId());
+        }
         boolean pvp = killer != null && !killer.getUniqueId().equals(victim.getUniqueId());
-        boolean inCombat = plugin.getCombatManager().isInCombat(victim);
+        CombatTag combatTag = plugin.getCombatManager().getTag(victim.getUniqueId());
+        boolean inCombat = plugin.getCombatManager().isInCombat(victim)
+                || pendingQuit != null
+                || combatTag != null;
+        boolean combatLogQuit = pendingQuit != null;
         boolean blocked = backEnabled() && denyPvp() && pvp;
 
         byte[] inventory;
@@ -104,6 +120,11 @@ public final class DeathLogService {
             spot = SafeSpotFinder.searchHere(location, radius(), minDistance(), attempts(), vertical());
         }
 
+        java.util.UUID dropSession = null;
+        if (dropTracker != null) {
+            dropSession = dropTracker.beginSession(world, location);
+        }
+
         NewDeath death = new NewDeath();
         death.playerId = victim.getUniqueId();
         death.playerName = victim.getName();
@@ -118,8 +139,17 @@ public final class DeathLogService {
         death.cause = cause(event);
         death.pvp = pvp;
         death.inCombat = inCombat;
+        death.combatLogQuit = combatLogQuit;
+        if (pendingQuit != null && pendingQuit.killerName() != null) {
+            death.combatOpponentName = pendingQuit.killerName();
+            death.combatOpponentId = pendingQuit.killerId();
+        } else if (combatTag != null) {
+            death.combatOpponentName = combatTag.getOpponentName();
+            death.combatOpponentId = combatTag.getOpponentUuid();
+        }
         death.createdAt = System.currentTimeMillis();
         death.inventory = inventory;
+        death.dropSessionToken = dropSession;
 
         BackTarget target = new BackTarget(
                 0L,
@@ -196,22 +226,42 @@ public final class DeathLogService {
     }
 
     public void restore(Player staff, DeathDetail detail) {
-        Player target = Bukkit.getPlayer(detail.playerId());
-        if (target == null) {
-            Texts.feedback(staff, Texts.fill(text("death-log.messages.player-offline", "&c%player% está offline."), "%player%", detail.playerName()));
+        DeathDupeState state = dropTracker != null ? dropTracker.state(detail.id()) : new DeathDupeState();
+        if (!state.tryBeginRestore(staff.getName(), System.currentTimeMillis())) {
+            Texts.feedback(staff, text("death-log.messages.already-restoring", "&cEsta morte já está sendo devolvida ou já foi restaurada."));
             return;
         }
-        byte[] inventory = detail.inventory();
-        target.getScheduler().run(plugin, task -> {
-            InventoryBlob.apply(target, inventory);
-            if (!staff.isOnline()) {
+        database.tryMarkRestored(detail.id(), staff.getName(), System.currentTimeMillis()).whenComplete((ok, error) -> {
+            if (error != null || !Boolean.TRUE.equals(ok)) {
+                state.cancelRestore();
+                staff.getScheduler().run(plugin, task -> Texts.feedback(staff, text(
+                        "death-log.messages.already-restored",
+                        "&cOs itens desta morte já foram devolvidos anteriormente!"
+                )), null);
                 return;
             }
-            staff.getScheduler().run(plugin, notify -> Texts.feedback(staff, Texts.fill(
-                    text("death-log.messages.restored", "&aInventário de &f%player% &arestaurado."),
-                    "%player%", detail.playerName()
-            )), null);
-        }, null);
+            Player target = Bukkit.getPlayer(detail.playerId());
+            if (target == null) {
+                state.cancelRestore();
+                staff.getScheduler().run(plugin, task -> Texts.feedback(staff, Texts.fill(
+                        text("death-log.messages.player-offline", "&c%player% está offline."),
+                        "%player%", detail.playerName()
+                )), null);
+                return;
+            }
+            byte[] inventory = detail.inventory();
+            target.getScheduler().run(plugin, task -> {
+                InventoryBlob.apply(target, inventory);
+                state.completeRestore(staff.getName(), System.currentTimeMillis());
+                if (!staff.isOnline()) {
+                    return;
+                }
+                staff.getScheduler().run(plugin, notify -> Texts.feedback(staff, Texts.fill(
+                        text("death-log.messages.restored", "&aInventário de &f%player% &arestaurado."),
+                        "%player%", detail.playerName()
+                )), null);
+            }, null);
+        });
     }
 
     public void copyTo(Player staff, byte[] inventory) {
@@ -254,6 +304,9 @@ public final class DeathLogService {
                 safeYaw = entry.target.yaw();
             }
             long id = database.insertNow(death, safeX, safeY, safeZ, safeYaw);
+            if (dropTracker != null && death.dropSessionToken != null) {
+                dropTracker.bindDeathLogId(death.dropSessionToken, id);
+            }
             boolean update = false;
             double updateX = 0;
             double updateY = 0;

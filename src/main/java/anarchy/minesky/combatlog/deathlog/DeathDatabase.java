@@ -41,6 +41,9 @@ public final class DeathDatabase {
     private PreparedStatement deleteStmt;
     private PreparedStatement latestStmt;
     private PreparedStatement purgeStmt;
+    private PreparedStatement pickupStmt;
+    private PreparedStatement destroyedStmt;
+    private PreparedStatement restoredStmt;
 
     public DeathDatabase(AnarchyCombatLog plugin) {
         this.plugin = plugin;
@@ -173,10 +176,76 @@ public final class DeathDatabase {
             insertStmt.setFloat(18, safeYaw);
         }
         insertStmt.setBytes(19, death.inventory == null ? new byte[] {1, 0, 0} : death.inventory);
+        insertStmt.setInt(20, death.combatLogQuit ? 1 : 0);
+        if (death.combatOpponentName == null) {
+            insertStmt.setNull(21, Types.VARCHAR);
+        } else {
+            insertStmt.setString(21, death.combatOpponentName);
+        }
+        if (death.combatOpponentId == null) {
+            insertStmt.setNull(22, Types.BLOB);
+        } else {
+            insertStmt.setBytes(22, uuidBytes(death.combatOpponentId));
+        }
+        insertStmt.setInt(23, 0);
+        insertStmt.setNull(24, Types.VARCHAR);
+        insertStmt.setInt(25, 0);
+        insertStmt.setNull(26, Types.VARCHAR);
+        insertStmt.setNull(27, Types.INTEGER);
         insertStmt.executeUpdate();
         try (ResultSet keys = insertStmt.getGeneratedKeys()) {
             return keys.next() ? keys.getLong(1) : 0L;
         }
+    }
+
+    public void recordPickupAsync(long deathLogId, int amount, String collector, DeathDupeState state) {
+        run(() -> {
+            try {
+                if (pickupStmt == null) {
+                    return;
+                }
+                pickupStmt.setInt(1, state.pickedUpCount());
+                pickupStmt.setString(2, encodeSummary(state));
+                pickupStmt.setLong(3, deathLogId);
+                pickupStmt.executeUpdate();
+            } catch (SQLException e) {
+                plugin.getLogger().warning("Falha ao registrar pickup anti-dupe: " + e.getMessage());
+            }
+        });
+    }
+
+    public void recordDestroyedAsync(long deathLogId, int amount, DeathDupeState state) {
+        run(() -> {
+            try {
+                if (destroyedStmt == null) {
+                    return;
+                }
+                destroyedStmt.setInt(1, state.destroyedCount());
+                destroyedStmt.setLong(2, deathLogId);
+                destroyedStmt.executeUpdate();
+            } catch (SQLException e) {
+                plugin.getLogger().warning("Falha ao registrar destruição anti-dupe: " + e.getMessage());
+            }
+        });
+    }
+
+    public CompletableFuture<Boolean> tryMarkRestored(long deathLogId, String staffName, long restoredAt) {
+        CompletableFuture<Boolean> future = new CompletableFuture<>();
+        run(() -> {
+            try {
+                if (restoredStmt == null) {
+                    future.complete(false);
+                    return;
+                }
+                restoredStmt.setString(1, staffName);
+                restoredStmt.setLong(2, restoredAt);
+                restoredStmt.setLong(3, deathLogId);
+                future.complete(restoredStmt.executeUpdate() > 0);
+            } catch (Exception e) {
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
     }
 
     public void updateSafeNow(long id, double x, double y, double z, float yaw) throws SQLException {
@@ -236,28 +305,53 @@ public final class DeathDatabase {
                 statement.execute("CREATE INDEX IF NOT EXISTS idx_deaths_time ON deaths(created_at)");
                 statement.execute("CREATE INDEX IF NOT EXISTS idx_deaths_player_time ON deaths(player_uuid, created_at DESC)");
                 statement.execute("CREATE INDEX IF NOT EXISTS idx_deaths_name_time ON deaths(player_name COLLATE NOCASE, created_at DESC)");
+                ensureColumn(statement, "combat_log_quit", "INTEGER NOT NULL DEFAULT 0");
+                ensureColumn(statement, "combat_opponent_name", "TEXT");
+                ensureColumn(statement, "combat_opponent_uuid", "BLOB");
+                ensureColumn(statement, "picked_up_count", "INTEGER NOT NULL DEFAULT 0");
+                ensureColumn(statement, "picked_up_summary", "TEXT");
+                ensureColumn(statement, "items_destroyed", "INTEGER NOT NULL DEFAULT 0");
+                ensureColumn(statement, "restored_by", "TEXT");
+                ensureColumn(statement, "restored_at", "INTEGER");
             }
             insertStmt = connection.prepareStatement("""
                     INSERT INTO deaths (
                       player_uuid, player_name, world, x, y, z, yaw, pitch,
                       killer_uuid, killer_name, cause, pvp, in_combat, created_at,
-                      safe_x, safe_y, safe_z, safe_yaw, inventory
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                      safe_x, safe_y, safe_z, safe_yaw, inventory,
+                      combat_log_quit, combat_opponent_name, combat_opponent_uuid,
+                      picked_up_count, picked_up_summary, items_destroyed, restored_by, restored_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """, Statement.RETURN_GENERATED_KEYS);
             updateSafeStmt = connection.prepareStatement(
                     "UPDATE deaths SET safe_x=?, safe_y=?, safe_z=?, safe_yaw=? WHERE id=?");
             listStmt = connection.prepareStatement("""
-                    SELECT id, player_uuid, player_name, world, x, y, z, killer_name, cause, created_at
+                    SELECT id, player_uuid, player_name, world, x, y, z, killer_name, cause, created_at,
+                           in_combat, combat_log_quit, combat_opponent_name, picked_up_count, picked_up_summary,
+                           restored_at, restored_by
                     FROM deaths ORDER BY created_at DESC LIMIT ? OFFSET ?
                     """);
             listPlayerStmt = connection.prepareStatement("""
-                    SELECT id, player_uuid, player_name, world, x, y, z, killer_name, cause, created_at
+                    SELECT id, player_uuid, player_name, world, x, y, z, killer_name, cause, created_at,
+                           in_combat, combat_log_quit, combat_opponent_name, picked_up_count, picked_up_summary,
+                           restored_at, restored_by
                     FROM deaths WHERE player_name = ? COLLATE NOCASE
                     ORDER BY created_at DESC LIMIT ? OFFSET ?
                     """);
             detailStmt = connection.prepareStatement("""
-                    SELECT player_uuid, player_name, world, x, y, z, killer_name, cause, created_at, inventory
+                    SELECT player_uuid, player_name, world, x, y, z, killer_name, cause, created_at, inventory,
+                           in_combat, combat_log_quit, combat_opponent_name, combat_opponent_uuid,
+                           picked_up_count, picked_up_summary, items_destroyed, restored_by, restored_at
                     FROM deaths WHERE id=?
+                    """);
+            pickupStmt = connection.prepareStatement("""
+                    UPDATE deaths SET picked_up_count = ?, picked_up_summary = ? WHERE id=?
+                    """);
+            destroyedStmt = connection.prepareStatement("""
+                    UPDATE deaths SET items_destroyed = ? WHERE id=?
+                    """);
+            restoredStmt = connection.prepareStatement("""
+                    UPDATE deaths SET restored_by = ?, restored_at = ? WHERE id=? AND restored_at IS NULL
                     """);
             deleteStmt = connection.prepareStatement("DELETE FROM deaths WHERE id=?");
             latestStmt = connection.prepareStatement("""
@@ -286,18 +380,7 @@ public final class DeathDatabase {
         statement.setInt(index, offset);
         try (ResultSet result = statement.executeQuery()) {
             while (result.next()) {
-                rows.add(new DeathRow(
-                        result.getLong("id"),
-                        uuid(result.getBytes("player_uuid")),
-                        result.getString("player_name"),
-                        result.getString("world"),
-                        result.getDouble("x"),
-                        result.getDouble("y"),
-                        result.getDouble("z"),
-                        result.getString("killer_name"),
-                        result.getString("cause"),
-                        result.getLong("created_at")
-                ));
+                rows.add(readDeathRow(result));
             }
         }
         return rows;
@@ -312,6 +395,8 @@ public final class DeathDatabase {
             if (!result.next()) {
                 return null;
             }
+            byte[] opponentBytes = result.getBytes("combat_opponent_uuid");
+            Long restoredAt = result.getObject("restored_at") == null ? 0L : result.getLong("restored_at");
             return new DeathDetail(
                     id,
                     uuid(result.getBytes("player_uuid")),
@@ -323,7 +408,17 @@ public final class DeathDatabase {
                     result.getString("killer_name"),
                     result.getString("cause"),
                     result.getLong("created_at"),
-                    result.getBytes("inventory")
+                    result.getBytes("inventory"),
+                    result.getInt("in_combat") == 1,
+                    result.getInt("combat_log_quit") == 1,
+                    result.getString("combat_opponent_name"),
+                    opponentBytes == null ? null : uuid(opponentBytes),
+                    result.getInt("picked_up_count"),
+                    result.getInt("items_destroyed"),
+                    result.getString("picked_up_summary"),
+                    restoredAt != null && restoredAt > 0L,
+                    result.getString("restored_by"),
+                    restoredAt == null ? 0L : restoredAt
             );
         }
     }
@@ -359,7 +454,51 @@ public final class DeathDatabase {
         }
     }
 
+    private DeathRow readDeathRow(ResultSet result) throws SQLException {
+        Long restoredAt = result.getObject("restored_at") == null ? 0L : result.getLong("restored_at");
+        return new DeathRow(
+                result.getLong("id"),
+                uuid(result.getBytes("player_uuid")),
+                result.getString("player_name"),
+                result.getString("world"),
+                result.getDouble("x"),
+                result.getDouble("y"),
+                result.getDouble("z"),
+                result.getString("killer_name"),
+                result.getString("cause"),
+                result.getLong("created_at"),
+                result.getInt("in_combat") == 1,
+                result.getInt("combat_log_quit") == 1,
+                result.getString("combat_opponent_name"),
+                result.getInt("picked_up_count"),
+                result.getString("picked_up_summary"),
+                restoredAt != null && restoredAt > 0L,
+                result.getString("restored_by")
+        );
+    }
+
+    private static void ensureColumn(Statement statement, String column, String ddl) {
+        try {
+            statement.execute("ALTER TABLE deaths ADD COLUMN " + column + " " + ddl);
+        } catch (SQLException ignored) {
+        }
+    }
+
+    static String encodeSummary(DeathDupeState state) {
+        StringBuilder sb = new StringBuilder();
+        for (var entry : state.pickedUpBy().entrySet()) {
+            if (!sb.isEmpty()) {
+                sb.append(';');
+            }
+            sb.append(entry.getKey().replace(';', ',')).append('=').append(entry.getValue());
+        }
+        return sb.toString();
+    }
+
     private void close() {
+        closeQuiet(restoredStmt);
+        closeQuiet(destroyedStmt);
+        closeQuiet(pickupStmt);
         closeQuiet(purgeStmt);
         closeQuiet(latestStmt);
         closeQuiet(deleteStmt);
@@ -369,6 +508,9 @@ public final class DeathDatabase {
         closeQuiet(updateSafeStmt);
         closeQuiet(insertStmt);
         closeQuiet(connection);
+        restoredStmt = null;
+        destroyedStmt = null;
+        pickupStmt = null;
         purgeStmt = null;
         latestStmt = null;
         deleteStmt = null;

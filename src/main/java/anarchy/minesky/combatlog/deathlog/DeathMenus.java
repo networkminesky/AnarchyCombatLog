@@ -75,6 +75,17 @@ public final class DeathMenus implements Listener {
                 openList(player, filter, page);
                 return;
             }
+            DeathDropTracker tracker = plugin.getDeathDropTracker();
+            if (tracker != null) {
+                tracker.hydrate(
+                        detail.id(),
+                        detail.pickedUpCount(),
+                        detail.destroyedCount(),
+                        detail.pickedUpSummary(),
+                        detail.restoredBy(),
+                        detail.restoredAt() > 0L ? detail.restoredAt() : null
+                );
+            }
             renderDetail(player, detail, filter, page);
         }, null));
     }
@@ -133,9 +144,7 @@ public final class DeathMenus implements Listener {
             }
             case "restore" -> {
                 if (holder instanceof DetailHolder detail) {
-                    confirm(player, detail, "death-log.gui.confirm-restore-title", "&aRestaurar inventário",
-                            "death-log.gui.confirm-restore-body", "&7Substituir o inventário de &f%player%&7 por esta morte?",
-                            (staff, data) -> service.restore(staff, data));
+                    confirmRestore(player, detail);
                 }
             }
             case "copy" -> {
@@ -214,10 +223,10 @@ public final class DeathMenus implements Listener {
                 inventory.setItem(36 + slot, decoded.storage[slot]);
             }
         }
-        inventory.setItem(0, button(Material.BOOK, "info", detail.id(),
+        inventory.setItem(0, skullInfo(detail));
+        inventory.setItem(6, button(Material.BOOK, "info", detail.id(),
                 service.text("death-log.gui.info-name", "&fInformações"),
-                filledLore("death-log.gui.info-lore", detail.playerName(), detail.killerName(), detail.cause(),
-                        detail.world(), detail.x(), detail.y(), detail.z(), detail.createdAt())));
+                filledLore("death-log.gui.info-lore", detail)));
         inventory.setItem(45, button(Material.ARROW, "back", detail.id(), service.text("death-log.gui.back", "&7Voltar"), List.of()));
         inventory.setItem(47, button(Material.LIME_DYE, "restore", detail.id(), service.text("death-log.gui.restore", "&aRestaurar para o jogador"), List.of()));
         inventory.setItem(49, button(Material.CHEST, "copy", detail.id(), service.text("death-log.gui.copy", "&bCopiar para o meu inventário"), List.of()));
@@ -232,8 +241,7 @@ public final class DeathMenus implements Listener {
             skull.setOwningPlayer(Bukkit.getOfflinePlayer(row.playerId()));
         }
         meta.displayName(MessageUtil.parse(Texts.fill(service.text("death-log.gui.head-name", "&f%player%"), "%player%", row.playerName())));
-        meta.lore(components(filledLore("death-log.gui.head-lore", row.playerName(), row.killerName(), row.cause(),
-                row.world(), row.x(), row.y(), row.z(), row.createdAt())));
+        meta.lore(components(filledLore("death-log.gui.head-lore", row)));
         meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "open");
         meta.getPersistentDataContainer().set(idKey, PersistentDataType.LONG, row.id());
         item.setItemMeta(meta);
@@ -255,13 +263,65 @@ public final class DeathMenus implements Listener {
         return item;
     }
 
-    private List<String> filledLore(String path, String playerName, String killerName, String causeText, String world, double x, double y, double z, long createdAt) {
+    private ItemStack skullInfo(DeathDetail detail) {
+        ItemStack item = new ItemStack(Material.PLAYER_HEAD);
+        ItemMeta meta = item.getItemMeta();
+        if (meta instanceof SkullMeta skull) {
+            skull.setOwningPlayer(Bukkit.getOfflinePlayer(detail.playerId()));
+        }
+        meta.displayName(MessageUtil.parse(Texts.fill(service.text("death-log.gui.head-name", "&f%player%"), "%player%", detail.playerName())));
+        meta.lore(components(filledLore("death-log.gui.head-lore", detail)));
+        meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "info");
+        meta.getPersistentDataContainer().set(idKey, PersistentDataType.LONG, detail.id());
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private List<String> filledLore(String path, DeathRow row) {
+        return fillCommon(path, row.playerName(), row.killerName(), row.cause(), row.world(), row.x(), row.y(), row.z(), row.createdAt(),
+                row.inCombat(), row.combatLogQuit(), row.combatOpponentName(), row.pickedUpCount(), row.pickedUpSummary(), row.restored(), row.restoredBy(), 0);
+    }
+
+    private List<String> filledLore(String path, DeathDetail detail) {
+        return fillCommon(path, detail.playerName(), detail.killerName(), detail.cause(), detail.world(), detail.x(), detail.y(), detail.z(), detail.createdAt(),
+                detail.inCombat(), detail.combatLogQuit(), detail.combatOpponentName(), detail.pickedUpCount(), detail.pickedUpSummary(), detail.restored(), detail.restoredBy(), detail.destroyedCount());
+    }
+
+    private List<String> fillCommon(
+            String path,
+            String playerName,
+            String killerName,
+            String causeText,
+            String world,
+            double x,
+            double y,
+            double z,
+            long createdAt,
+            boolean inCombat,
+            boolean combatLogQuit,
+            String combatOpponent,
+            int pickedUpCount,
+            String pickedSummary,
+            boolean restored,
+            String restoredBy,
+            int destroyedCount
+    ) {
         List<String> lines = plugin.getConfig().getStringList(path);
         if (lines.isEmpty()) {
             lines = List.of("&7Quando: &f%time%", "&7Causa: &f%cause%");
         }
         String killer = killerName == null || killerName.isBlank() ? "nenhum" : killerName;
         String cause = causeText == null || causeText.isBlank() ? "desconhecida" : causeText;
+        String combatStatus = combatStatusLine(inCombat, combatLogQuit, combatOpponent);
+        String pickupLine = pickedUpCount > 0
+                ? "&eItens pegos do chão: &f" + pickedUpCount + " &7(" + formatSummary(pickedSummary) + ")"
+                : "&aItens pegos do chão: &f0";
+        String restoredLine = restored
+                ? "&cJá devolvido por: &f" + (restoredBy != null ? restoredBy : "?")
+                : "&aItens devolvidos: &fNão";
+        if (destroyedCount > 0) {
+            pickupLine = pickupLine + " &8| &7destruídos: &f" + destroyedCount;
+        }
         List<String> filled = new ArrayList<>(lines.size());
         for (String line : lines) {
             filled.add(Texts.fill(line,
@@ -272,10 +332,37 @@ public final class DeathMenus implements Listener {
                     "%world%", world,
                     "%x%", Texts.num(x),
                     "%y%", Texts.num(y),
-                    "%z%", Texts.num(z)
+                    "%z%", Texts.num(z),
+                    "%combat_status%", combatStatus,
+                    "%picked_up%", String.valueOf(pickedUpCount),
+                    "%picked_up_by%", formatSummary(pickedSummary),
+                    "%restored%", restored ? "Sim" : "Não",
+                    "%restored_by%", restoredBy != null ? restoredBy : "-"
             ));
         }
+        filled.add("");
+        filled.add("&7Em combate: &f" + combatStatus);
+        filled.add(pickupLine);
+        filled.add(restoredLine);
         return filled;
+    }
+
+    private static String combatStatusLine(boolean inCombat, boolean combatLogQuit, String opponent) {
+        if (!inCombat) {
+            return "Não";
+        }
+        String vs = opponent == null || opponent.isBlank() ? "?" : opponent;
+        if (combatLogQuit) {
+            return "Sim (Deslogou em combate vs " + vs + ")";
+        }
+        return "Sim (vs " + vs + ")";
+    }
+
+    private static String formatSummary(String summary) {
+        if (summary == null || summary.isBlank()) {
+            return "-";
+        }
+        return summary.replace(';', ',').replace('=', ':');
     }
 
     private List<Component> components(List<String> lines) {
@@ -296,6 +383,40 @@ public final class DeathMenus implements Listener {
                 })
                 .button(service.text("death-log.gui.filter-clear", "&7Servidor todo"), staff -> openList(staff, null, 0))
                 .show(player);
+    }
+
+    private void confirmRestore(Player player, DetailHolder holder) {
+        DeathDetail detail = holder.detail;
+        DeathDupeState state = plugin.getDeathDropTracker() != null
+                ? plugin.getDeathDropTracker().state(detail.id())
+                : new DeathDupeState();
+        StringBuilder body = new StringBuilder();
+        body.append(Texts.fill(
+                service.text("death-log.gui.confirm-restore-body", "&7Substituir o inventário de &f%player%&7 por esta morte?"),
+                "%player%", detail.playerName()
+        ));
+        if (detail.pickedUpCount() > 0 || state.pickedUpCount() > 0) {
+            int count = Math.max(detail.pickedUpCount(), state.pickedUpCount());
+            String who = state.summaryCollectors(5);
+            if (who.isBlank()) {
+                who = formatSummary(detail.pickedUpSummary());
+            }
+            body.append("\n\n&e&lALERTA ANTI-DUPE: &c").append(count)
+                    .append(" itens desta morte já foram pegos do chão por: &f").append(who)
+                    .append("\n&cDevolver pode duplicar itens!");
+        }
+        if (detail.restored() || state.alreadyRestored()) {
+            String staff = detail.restoredBy() != null ? detail.restoredBy() : state.restoredBy();
+            body.append("\n\n&c&lALERTA: &7Os itens desta morte já foram devolvidos anteriormente por &f")
+                    .append(staff != null ? staff : "?").append("&7!");
+        }
+        player.closeInventory();
+        String finalBody = body.toString();
+        player.getScheduler().run(plugin, task -> MineSkyDialog.builder(service.text("death-log.gui.confirm-restore-title", "&aRestaurar inventário"))
+                .body(finalBody)
+                .button(service.text("death-log.gui.confirm-yes", "&aConfirmar"), staff -> service.restore(staff, detail))
+                .button(service.text("death-log.gui.confirm-no", "&cCancelar"), staff -> renderDetail(staff, detail, holder.filter, holder.page))
+                .show(player), null);
     }
 
     private void confirm(Player player, DetailHolder holder, String titlePath, String titleFallback, String bodyPath, String bodyFallback, BiConsumer<Player, DeathDetail> action) {

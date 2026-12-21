@@ -21,8 +21,12 @@ public final class DeathModels {
         public String cause;
         public boolean pvp;
         public boolean inCombat;
+        public boolean combatLogQuit;
+        public String combatOpponentName;
+        public UUID combatOpponentId;
         public long createdAt;
         public byte[] inventory;
+        public UUID dropSessionToken;
     }
 
     public record DeathRow(
@@ -35,7 +39,14 @@ public final class DeathModels {
             double z,
             String killerName,
             String cause,
-            long createdAt
+            long createdAt,
+            boolean inCombat,
+            boolean combatLogQuit,
+            String combatOpponentName,
+            int pickedUpCount,
+            String pickedUpSummary,
+            boolean restored,
+            String restoredBy
     ) {
     }
 
@@ -50,7 +61,17 @@ public final class DeathModels {
             String killerName,
             String cause,
             long createdAt,
-            byte[] inventory
+            byte[] inventory,
+            boolean inCombat,
+            boolean combatLogQuit,
+            String combatOpponentName,
+            UUID combatOpponentId,
+            int pickedUpCount,
+            int destroyedCount,
+            String pickedUpSummary,
+            boolean restored,
+            String restoredBy,
+            long restoredAt
     ) {
     }
 

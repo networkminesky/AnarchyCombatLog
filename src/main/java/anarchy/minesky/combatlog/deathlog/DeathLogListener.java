@@ -12,7 +12,7 @@ public final class DeathLogListener implements Listener {
 
     private final DeathLogService service;
 
-    public DeathLogListener(DeathLogService service) {
+    public DeathLogListener(DeathLogService service, DeathDropTracker ignored) {
         this.service = service;
     }
 

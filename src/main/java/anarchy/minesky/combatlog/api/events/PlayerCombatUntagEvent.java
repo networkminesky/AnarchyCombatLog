@@ -10,7 +10,7 @@ public class PlayerCombatUntagEvent extends Event {
     private final UntagReason reason;
 
     public enum UntagReason {
-        EXPIRED, DEATH, QUIT, PLUGIN, KILL
+        EXPIRED, DEATH, QUIT, PLUGIN, KILL, VANISH
     }
 
     public PlayerCombatUntagEvent(Player player, UntagReason reason) {

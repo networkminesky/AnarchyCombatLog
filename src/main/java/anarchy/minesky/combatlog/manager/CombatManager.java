@@ -4,6 +4,8 @@ import anarchy.minesky.combatlog.AnarchyCombatLog;
 import anarchy.minesky.combatlog.api.AnarchyCombatAPI;
 import anarchy.minesky.combatlog.api.events.PlayerCombatTagEvent;
 import anarchy.minesky.combatlog.api.events.PlayerCombatUntagEvent;
+import anarchy.minesky.combatlog.integration.AnarchyTagsBridge;
+import anarchy.minesky.combatlog.integration.AnarchyVanishBridge;
 import anarchy.minesky.combatlog.util.FoliaLib;
 import anarchy.minesky.combatlog.util.MessageUtil;
 import net.kyori.adventure.text.Component;
@@ -18,11 +20,23 @@ public class CombatManager implements AnarchyCombatAPI {
 
     private final AnarchyCombatLog plugin;
     private final Map<UUID, CombatTag> combatMap = new ConcurrentHashMap<>();
+    private final AnarchyVanishBridge vanishBridge;
+    private final AnarchyTagsBridge tagsBridge;
     private FoliaLib.TaskCancellation taskHandle;
 
-    public CombatManager(AnarchyCombatLog plugin) {
+    public CombatManager(AnarchyCombatLog plugin, AnarchyVanishBridge vanishBridge, AnarchyTagsBridge tagsBridge) {
         this.plugin = plugin;
+        this.vanishBridge = vanishBridge;
+        this.tagsBridge = tagsBridge;
         startActionBarTask();
+    }
+
+    public AnarchyTagsBridge tagsBridge() {
+        return tagsBridge;
+    }
+
+    public AnarchyVanishBridge vanishBridge() {
+        return vanishBridge;
     }
 
     @Override
@@ -53,9 +67,33 @@ public class CombatManager implements AnarchyCombatAPI {
         return combatMap.get(uuid);
     }
 
+    public void recordPvpHit(Player victim, Player attacker) {
+        if (victim == null || attacker == null) {
+            return;
+        }
+        if (!CombatRules.shouldTagPlayers(vanishBridge.isVanished(attacker), vanishBridge.isVanished(victim))) {
+            clearCombatForVanish(victim);
+            clearCombatForVanish(attacker);
+            return;
+        }
+        tagPlayer(victim, attacker);
+        tagPlayer(attacker, victim);
+        CombatTag victimTag = combatMap.get(victim.getUniqueId());
+        if (victimTag != null && !victimTag.isExpired()) {
+            victimTag.recordPvpAttacker(attacker.getUniqueId(), attacker.getName());
+        }
+    }
+
     @Override
     public void tagPlayer(Player player, Player opponent) {
         if (player == null || !player.isOnline()) return;
+        if (vanishBridge.isVanished(player)) {
+            clearCombatForVanish(player);
+            return;
+        }
+        if (opponent != null && vanishBridge.isVanished(opponent)) {
+            return;
+        }
 
         int duration = plugin.getConfig().getInt("combat-time", 15);
         PlayerCombatTagEvent event = new PlayerCombatTagEvent(player, opponent, duration);
@@ -67,13 +105,35 @@ public class CombatManager implements AnarchyCombatAPI {
         UUID opponentUuid = (opponent != null) ? opponent.getUniqueId() : null;
         String opponentName = (opponent != null) ? opponent.getName() : "Desconhecido";
 
-        combatMap.put(player.getUniqueId(), new CombatTag(opponentUuid, opponentName, expireTime));
+        combatMap.compute(player.getUniqueId(), (id, existing) -> {
+            if (existing == null || existing.isExpired()) {
+                return new CombatTag(opponentUuid, opponentName, expireTime);
+            }
+            existing.setExpireTimeMillis(expireTime);
+            return existing;
+        });
     }
 
     @Override
     public void untagPlayer(Player player) {
         if (player == null) return;
         removePlayer(player.getUniqueId(), PlayerCombatUntagEvent.UntagReason.PLUGIN);
+    }
+
+    public void clearCombatForVanish(Player player) {
+        if (player == null) {
+            return;
+        }
+        UUID uuid = player.getUniqueId();
+        CombatTag removed = combatMap.remove(uuid);
+        if (removed != null && player.isOnline()) {
+            Bukkit.getPluginManager().callEvent(new PlayerCombatUntagEvent(player, PlayerCombatUntagEvent.UntagReason.VANISH));
+            player.sendActionBar(Component.empty());
+        }
+    }
+
+    public void clearCombatSilently(UUID uuid) {
+        combatMap.remove(uuid);
     }
 
     public void removePlayer(UUID uuid, PlayerCombatUntagEvent.UntagReason reason) {
@@ -99,13 +159,20 @@ public class CombatManager implements AnarchyCombatAPI {
                             "messages.actionbar-player-killed",
                             "&aEliminou {head:opponent} &f%opponent%"
                     );
+                    String displayVictim = tagsBridge.effectiveName(
+                            player.getUniqueId(),
+                            killVictim != null ? killVictim.getUniqueId() : removed.getOpponentUuid(),
+                            victimName
+                    );
                     player.sendActionBar(MessageUtil.parse(
                             template,
                             player.getName(),
                             player.getUniqueId().toString(),
-                            victimName,
+                            displayVictim,
                             victimUuid
                     ));
+                } else if (reason == PlayerCombatUntagEvent.UntagReason.VANISH) {
+                    player.sendActionBar(Component.empty());
                 }
             }
         }
@@ -123,11 +190,25 @@ public class CombatManager implements AnarchyCombatAPI {
 
                 if (player == null || !player.isOnline()) continue;
 
+                if (vanishBridge.isVanished(player)) {
+                    FoliaLib.runOnEntity(plugin, player, () -> clearCombatForVanish(player));
+                    continue;
+                }
+
                 if (tag.isExpired()) {
                     FoliaLib.runOnEntity(plugin, player, () -> {
                         removePlayer(uuid, PlayerCombatUntagEvent.UntagReason.EXPIRED);
                     });
                     continue;
+                }
+
+                UUID opponentUuid = tag.getOpponentUuid();
+                if (opponentUuid != null) {
+                    Player opponent = Bukkit.getPlayer(opponentUuid);
+                    if (opponent != null && vanishBridge.isVanished(opponent)) {
+                        FoliaLib.runOnEntity(plugin, player, () -> clearCombatForVanish(player));
+                        continue;
+                    }
                 }
 
                 long remainingSeconds = tag.getRemainingSeconds();
@@ -144,17 +225,21 @@ public class CombatManager implements AnarchyCombatAPI {
                         .replace("%bars%", progressBar)
                         .replace("%time%", String.valueOf(remainingSeconds));
 
+                String opponentName = tagsBridge.effectiveName(
+                        player.getUniqueId(),
+                        opponentUuid,
+                        tag.getOpponentName()
+                );
+
                 Component component = MessageUtil.parse(
                         processed,
                         player.getName(),
                         player.getUniqueId().toString(),
-                        tag.getOpponentName(),
-                        tag.getOpponentUuid() != null ? tag.getOpponentUuid().toString() : ""
+                        opponentName,
+                        opponentUuid != null ? opponentUuid.toString() : ""
                 );
 
-                FoliaLib.runOnEntity(plugin, player, () -> {
-                    player.sendActionBar(component);
-                });
+                FoliaLib.runOnEntity(plugin, player, () -> player.sendActionBar(component));
             }
         }, 250L, 250L);
     }

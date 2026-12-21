@@ -12,7 +12,15 @@ repositories {
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.3.build.+")
     compileOnly("anarchy.minesky:AnarchyCore-API:1.1.5")
+    compileOnly("com.github.networkminesky:AnarchyVanish:1.0.0")
     compileOnly("org.xerial:sqlite-jdbc:3.49.1.0")
+
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 java {

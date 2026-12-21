@@ -36,6 +36,9 @@ messages:
   # {head:opponent} -> Renderiza a cabeça do oponente
   quit-broadcast: "{head:player}&f%player% desconectou em combate contra {head:opponent}%opponent% e morreu!"
 
+  # Morte forçada ao deslogar em combate (%victim%, %killer%, %player%, %opponent%)
+  combat-log-death: "&f%victim% &7morreu para &f%killer%"
+
   reload-success: "&a[AnarchyCombatLog] Configuração recarregada com sucesso!"
   no-permission: "&cVocê não tem permissão para usar este comando."
 
@@ -55,6 +58,7 @@ death-log:
       - "&7Causa: &f%cause%"
       - "&7Killer: &f%killer%"
       - "&7Mundo: &f%world% &8(%x%, %y%, %z%)"
+      - "&7Status: &f%combat_status%"
       - ""
       - "&eClique para ver o inventário"
     info-name: "&fInformações"
@@ -97,6 +101,8 @@ death-log:
     disabled: "&cO log de mortes está desativado."
     no-permission: "&cVocê não tem permissão para ver logs de morte."
     failed: "&cNão foi possível ler essa morte."
+    already-restored: "&cOs itens desta morte já foram devolvidos anteriormente!"
+    already-restoring: "&cEsta morte já está sendo devolvida ou já foi restaurada."
 
 # Voltar para perto da morte. O ponto seguro é escolhido na hora da morte.
 back:

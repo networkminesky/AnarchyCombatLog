@@ -4,10 +4,16 @@ import anarchy.minesky.combatlog.api.AnarchyCombatAPI;
 import anarchy.minesky.combatlog.commands.BackCommand;
 import anarchy.minesky.combatlog.commands.CombatCommand;
 import anarchy.minesky.combatlog.commands.DeathLogCommand;
+import anarchy.minesky.combatlog.deathlog.DeathDropTracker;
 import anarchy.minesky.combatlog.deathlog.DeathLogListener;
 import anarchy.minesky.combatlog.deathlog.DeathLogService;
+import anarchy.minesky.combatlog.integration.AnarchyTagsBridge;
+import anarchy.minesky.combatlog.integration.AnarchyVanishBridge;
+import anarchy.minesky.combatlog.integration.PluginIntegrationListener;
+import anarchy.minesky.combatlog.integration.VanishStateListener;
 import anarchy.minesky.combatlog.listeners.CombatListener;
 import anarchy.minesky.combatlog.manager.CombatManager;
+import anarchy.minesky.combatlog.manager.CombatQuitDeathTracker;
 import anarchy.minesky.core.api.MineSkyAPI;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.ServicePriority;
@@ -18,6 +24,10 @@ public class AnarchyCombatLog extends JavaPlugin {
     private static AnarchyCombatLog instance;
     private CombatManager combatManager;
     private DeathLogService deathLog;
+    private AnarchyTagsBridge tagsBridge;
+    private AnarchyVanishBridge vanishBridge;
+    private CombatQuitDeathTracker quitDeathTracker;
+    private DeathDropTracker deathDropTracker;
 
     @Override
     public void onEnable() {
@@ -30,8 +40,13 @@ public class AnarchyCombatLog extends JavaPlugin {
             return;
         }
 
-        this.combatManager = new CombatManager(this);
+        this.tagsBridge = new AnarchyTagsBridge(this);
+        this.vanishBridge = new AnarchyVanishBridge();
+        this.quitDeathTracker = new CombatQuitDeathTracker();
+        this.combatManager = new CombatManager(this, vanishBridge, tagsBridge);
         this.deathLog = new DeathLogService(this);
+        this.deathDropTracker = new DeathDropTracker(this, deathLog.database());
+        deathLog.setDropTracker(deathDropTracker);
         this.deathLog.start();
 
         getServer().getServicesManager().register(
@@ -41,9 +56,12 @@ public class AnarchyCombatLog extends JavaPlugin {
                 ServicePriority.Normal
         );
 
-        getServer().getPluginManager().registerEvents(new CombatListener(this, combatManager), this);
-        getServer().getPluginManager().registerEvents(new DeathLogListener(deathLog), this);
+        getServer().getPluginManager().registerEvents(new CombatListener(this, combatManager, quitDeathTracker), this);
+        getServer().getPluginManager().registerEvents(new DeathLogListener(deathLog, deathDropTracker), this);
         getServer().getPluginManager().registerEvents(deathLog.menus(), this);
+        getServer().getPluginManager().registerEvents(new PluginIntegrationListener(tagsBridge, vanishBridge), this);
+        getServer().getPluginManager().registerEvents(new VanishStateListener(combatManager, vanishBridge), this);
+        getServer().getPluginManager().registerEvents(deathDropTracker, this);
 
         CombatCommand commandExecutor = new CombatCommand(this);
         if (getCommand("anarchycombatlog") != null) {
@@ -72,6 +90,9 @@ public class AnarchyCombatLog extends JavaPlugin {
         if (combatManager != null) {
             combatManager.shutdown();
         }
+        if (quitDeathTracker != null) {
+            quitDeathTracker.clear();
+        }
         getLogger().info("AnarchyCombatLog desativado.");
     }
 
@@ -81,6 +102,14 @@ public class AnarchyCombatLog extends JavaPlugin {
 
     public CombatManager getCombatManager() {
         return combatManager;
+    }
+
+    public CombatQuitDeathTracker getQuitDeathTracker() {
+        return quitDeathTracker;
+    }
+
+    public DeathDropTracker getDeathDropTracker() {
+        return deathDropTracker;
     }
 
     public static AnarchyCombatAPI getAPI() {
