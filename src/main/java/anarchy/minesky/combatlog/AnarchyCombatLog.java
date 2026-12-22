@@ -10,6 +10,7 @@ import anarchy.minesky.combatlog.deathlog.DeathLogService;
 import anarchy.minesky.combatlog.integration.AnarchyTagsBridge;
 import anarchy.minesky.combatlog.integration.AnarchyVanishBridge;
 import anarchy.minesky.combatlog.integration.PluginIntegrationListener;
+import anarchy.minesky.combatlog.integration.VanishStateEventRegistration;
 import anarchy.minesky.combatlog.integration.VanishStateListener;
 import anarchy.minesky.combatlog.listeners.CombatListener;
 import anarchy.minesky.combatlog.manager.CombatManager;
@@ -28,6 +29,7 @@ public class AnarchyCombatLog extends JavaPlugin {
     private AnarchyVanishBridge vanishBridge;
     private CombatQuitDeathTracker quitDeathTracker;
     private DeathDropTracker deathDropTracker;
+    private VanishStateEventRegistration vanishStateEvents;
 
     @Override
     public void onEnable() {
@@ -59,8 +61,13 @@ public class AnarchyCombatLog extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new CombatListener(this, combatManager, quitDeathTracker), this);
         getServer().getPluginManager().registerEvents(new DeathLogListener(deathLog, deathDropTracker), this);
         getServer().getPluginManager().registerEvents(deathLog.menus(), this);
-        getServer().getPluginManager().registerEvents(new PluginIntegrationListener(tagsBridge, vanishBridge), this);
-        getServer().getPluginManager().registerEvents(new VanishStateListener(combatManager, vanishBridge), this);
+        VanishStateListener vanishStateListener = new VanishStateListener(combatManager, vanishBridge);
+        this.vanishStateEvents = new VanishStateEventRegistration(this, vanishStateListener);
+        vanishStateEvents.register();
+        getServer().getPluginManager().registerEvents(
+                new PluginIntegrationListener(tagsBridge, vanishBridge, vanishStateEvents),
+                this
+        );
         getServer().getPluginManager().registerEvents(deathDropTracker, this);
 
         CombatCommand commandExecutor = new CombatCommand(this);
@@ -92,6 +99,9 @@ public class AnarchyCombatLog extends JavaPlugin {
         }
         if (quitDeathTracker != null) {
             quitDeathTracker.clear();
+        }
+        if (vanishStateEvents != null) {
+            vanishStateEvents.unregister();
         }
         getLogger().info("AnarchyCombatLog desativado.");
     }

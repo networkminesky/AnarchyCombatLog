@@ -9,10 +9,16 @@ public final class PluginIntegrationListener implements Listener {
 
     private final AnarchyTagsBridge tags;
     private final AnarchyVanishBridge vanish;
+    private final VanishStateEventRegistration vanishEvents;
 
-    public PluginIntegrationListener(AnarchyTagsBridge tags, AnarchyVanishBridge vanish) {
+    public PluginIntegrationListener(
+            AnarchyTagsBridge tags,
+            AnarchyVanishBridge vanish,
+            VanishStateEventRegistration vanishEvents
+    ) {
         this.tags = tags;
         this.vanish = vanish;
+        this.vanishEvents = vanishEvents;
     }
 
     @EventHandler
@@ -22,6 +28,7 @@ public final class PluginIntegrationListener implements Listener {
             tags.onPluginEnable();
         } else if ("AnarchyVanish".equalsIgnoreCase(name)) {
             vanish.reset();
+            vanishEvents.onVanishPluginEnable();
         }
     }
 
@@ -30,6 +37,7 @@ public final class PluginIntegrationListener implements Listener {
         if ("AnarchyTags".equalsIgnoreCase(event.getPlugin().getName())) {
             tags.onPluginDisable();
         } else if ("AnarchyVanish".equalsIgnoreCase(event.getPlugin().getName())) {
+            vanishEvents.onVanishPluginDisable();
             vanish.reset();
         }
     }

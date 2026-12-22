@@ -75,6 +75,18 @@ public final class DeathModels {
     ) {
     }
 
+    public record PickedItemEntry(
+            long id,
+            long deathLogId,
+            String pickerName,
+            UUID pickerUuid,
+            long pickedAt,
+            int amount,
+            byte[] itemBytes,
+            String itemLabel
+    ) {
+    }
+
     public record BackTarget(
             long id,
             String world,

@@ -5,6 +5,7 @@ import anarchy.minesky.combatlog.deathlog.DeathModels.BackTarget;
 import anarchy.minesky.combatlog.deathlog.DeathModels.DeathDetail;
 import anarchy.minesky.combatlog.deathlog.DeathModels.DeathRow;
 import anarchy.minesky.combatlog.deathlog.DeathModels.NewDeath;
+import anarchy.minesky.combatlog.deathlog.DeathModels.PickedItemEntry;
 
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -44,6 +45,11 @@ public final class DeathDatabase {
     private PreparedStatement pickupStmt;
     private PreparedStatement destroyedStmt;
     private PreparedStatement restoredStmt;
+    private PreparedStatement pickedInsertStmt;
+    private PreparedStatement pickedMergeStmt;
+    private PreparedStatement pickedCountStmt;
+    private PreparedStatement pickedListStmt;
+    private PreparedStatement pickedPreviewStmt;
 
     public DeathDatabase(AnarchyCombatLog plugin) {
         this.plugin = plugin;
@@ -104,6 +110,58 @@ public final class DeathDatabase {
             }
         });
         return future;
+    }
+
+    public CompletableFuture<List<PickedItemEntry>> listPickedItems(long deathLogId, int limit, int offset) {
+        CompletableFuture<List<PickedItemEntry>> future = new CompletableFuture<>();
+        run(() -> {
+            try {
+                future.complete(DeathPickedItemsStore.list(pickedListStmt, deathLogId, limit, offset));
+            } catch (Exception e) {
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
+    }
+
+    public CompletableFuture<List<String>> pickedItemPreviews(long deathLogId, int limit) {
+        CompletableFuture<List<String>> future = new CompletableFuture<>();
+        run(() -> {
+            try {
+                future.complete(DeathPickedItemsStore.previewLines(pickedPreviewStmt, deathLogId, limit));
+            } catch (Exception e) {
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
+    }
+
+    public CompletableFuture<Integer> countPickedItemRows(long deathLogId) {
+        CompletableFuture<Integer> future = new CompletableFuture<>();
+        run(() -> {
+            try {
+                future.complete(DeathPickedItemsStore.countRows(pickedCountStmt, deathLogId));
+            } catch (Exception e) {
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
+    }
+
+    public void recordPickedItemAsync(PickedItemEntry draft) {
+        run(() -> {
+            try {
+                DeathPickedItemsStore.insertOrMerge(
+                        connection,
+                        pickedInsertStmt,
+                        pickedMergeStmt,
+                        pickedCountStmt,
+                        draft
+                );
+            } catch (SQLException e) {
+                plugin.getLogger().warning("Falha ao gravar item pego: " + e.getMessage());
+            }
+        });
     }
 
     public CompletableFuture<Boolean> delete(long id) {
@@ -271,6 +329,7 @@ public final class DeathDatabase {
             File file = new File(folder, "deaths.db");
             connection = DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
             try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA foreign_keys=ON");
                 statement.execute("PRAGMA journal_mode=WAL");
                 statement.execute("PRAGMA synchronous=NORMAL");
                 statement.execute("PRAGMA temp_store=MEMORY");
@@ -313,6 +372,7 @@ public final class DeathDatabase {
                 ensureColumn(statement, "items_destroyed", "INTEGER NOT NULL DEFAULT 0");
                 ensureColumn(statement, "restored_by", "TEXT");
                 ensureColumn(statement, "restored_at", "INTEGER");
+                DeathPickedItemsStore.ensureSchema(statement);
             }
             insertStmt = connection.prepareStatement("""
                     INSERT INTO deaths (
@@ -360,6 +420,25 @@ public final class DeathDatabase {
                     ORDER BY created_at DESC LIMIT 1
                     """);
             purgeStmt = connection.prepareStatement("DELETE FROM deaths WHERE created_at<?");
+            pickedInsertStmt = connection.prepareStatement("""
+                    INSERT INTO death_picked_items (
+                      death_log_id, picker_name, picker_uuid, picked_at, amount, item_bytes, item_label
+                    ) VALUES (?,?,?,?,?,?,?)
+                    """);
+            pickedMergeStmt = connection.prepareStatement("""
+                    UPDATE death_picked_items SET amount = amount + ?, picked_at = ? WHERE id=?
+                    """);
+            pickedCountStmt = connection.prepareStatement(
+                    "SELECT COUNT(*) FROM death_picked_items WHERE death_log_id=?");
+            pickedListStmt = connection.prepareStatement("""
+                    SELECT id, death_log_id, picker_name, picker_uuid, picked_at, amount, item_bytes, item_label
+                    FROM death_picked_items WHERE death_log_id=?
+                    ORDER BY picked_at ASC, id ASC LIMIT ? OFFSET ?
+                    """);
+            pickedPreviewStmt = connection.prepareStatement("""
+                    SELECT item_label, picker_name FROM death_picked_items
+                    WHERE death_log_id=? ORDER BY picked_at ASC, id ASC LIMIT ?
+                    """);
         } catch (Exception e) {
             plugin.getLogger().severe("Falha ao abrir o log de mortes: " + e.getMessage());
             close();
@@ -496,6 +575,11 @@ public final class DeathDatabase {
     }
 
     private void close() {
+        closeQuiet(pickedPreviewStmt);
+        closeQuiet(pickedListStmt);
+        closeQuiet(pickedCountStmt);
+        closeQuiet(pickedMergeStmt);
+        closeQuiet(pickedInsertStmt);
         closeQuiet(restoredStmt);
         closeQuiet(destroyedStmt);
         closeQuiet(pickupStmt);
@@ -508,6 +592,11 @@ public final class DeathDatabase {
         closeQuiet(updateSafeStmt);
         closeQuiet(insertStmt);
         closeQuiet(connection);
+        pickedPreviewStmt = null;
+        pickedListStmt = null;
+        pickedCountStmt = null;
+        pickedMergeStmt = null;
+        pickedInsertStmt = null;
         restoredStmt = null;
         destroyedStmt = null;
         pickupStmt = null;

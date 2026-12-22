@@ -3,20 +3,15 @@ package anarchy.minesky.combatlog.integration;
 import anarchy.minesky.combatlog.manager.CombatManager;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.Event;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
 
 import java.lang.reflect.Method;
 import java.util.UUID;
 
 /**
- * Reage a {@code PlayerVanishStateChangeEvent} sem import estático (plugin opcional).
+ * Trata {@code PlayerVanishStateChangeEvent} sem import estático (plugin opcional).
+ * Registro via {@link VanishStateEventRegistration}, não {@code @EventHandler}.
  */
-public final class VanishStateListener implements Listener {
-
-    private static final String EVENT_NAME = "anarchy.minesky.api.vanish.events.PlayerVanishStateChangeEvent";
+public final class VanishStateListener {
 
     private final CombatManager combatManager;
     private final AnarchyVanishBridge vanish;
@@ -26,9 +21,8 @@ public final class VanishStateListener implements Listener {
         this.vanish = vanish;
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onPluginEvent(Event event) {
-        if (!EVENT_NAME.equals(event.getClass().getName())) {
+    public void onVanishStateChange(Object event) {
+        if (event == null) {
             return;
         }
         try {

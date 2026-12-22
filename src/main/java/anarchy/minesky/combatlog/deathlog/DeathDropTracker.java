@@ -1,10 +1,11 @@
 package anarchy.minesky.combatlog.deathlog;
 
-import anarchy.minesky.combatlog.AnarchyCombatLog;
+import anarchy.minesky.combatlog.deathlog.DeathModels.PickedItemEntry;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -13,6 +14,7 @@ import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.entity.ItemDespawnEvent;
 import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 
 import java.util.Iterator;
@@ -25,14 +27,12 @@ public final class DeathDropTracker implements Listener {
     private static final long MATCH_WINDOW_MS = 5_000L;
     private static final double MATCH_RADIUS_SQ = 4.0 * 4.0;
 
-    private final AnarchyCombatLog plugin;
     private final DeathDatabase database;
     private final NamespacedKey deathLogKey;
     private final Map<UUID, DropSession> sessionsByToken = new ConcurrentHashMap<>();
     private final Map<Long, DeathDupeState> statesByDeathId = new ConcurrentHashMap<>();
 
-    public DeathDropTracker(AnarchyCombatLog plugin, DeathDatabase database) {
-        this.plugin = plugin;
+    public DeathDropTracker(anarchy.minesky.combatlog.AnarchyCombatLog plugin, DeathDatabase database) {
         this.database = database;
         this.deathLogKey = new NamespacedKey(plugin, "death_log_id");
     }
@@ -67,6 +67,10 @@ public final class DeathDropTracker implements Listener {
         state.loadFromDatabase(pickedUp, destroyed, pickedSummary, restoredBy, restoredAt);
     }
 
+    public void hydratePreviews(long deathLogId, java.util.List<String> previewLines) {
+        state(deathLogId).loadPreviewLines(previewLines);
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onItemSpawn(ItemSpawnEvent event) {
         Item itemEntity = event.getEntity();
@@ -90,17 +94,27 @@ public final class DeathDropTracker implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityPickup(EntityPickupItemEvent event) {
-        handlePickup(event.getItem(), event.getEntity() instanceof org.bukkit.entity.Player player ? player.getName() : event.getEntity().getName());
+        Item itemEntity = event.getItem();
+        ItemStack stack = itemEntity.getItemStack();
+        int pickedAmount = PickupQuantities.pickedAmount(stack.getAmount(), event.getRemaining());
+        if (pickedAmount <= 0) {
+            return;
+        }
+        String collector = event.getEntity().getName();
+        UUID collectorUuid = event.getEntity() instanceof Player player ? player.getUniqueId() : null;
+        handlePickup(itemEntity, collector, collectorUuid, pickedAmount, event.getRemaining());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onHopperPickup(InventoryPickupItemEvent event) {
-        handlePickup(event.getItem(), "Funil/Hopper");
+        Item itemEntity = event.getItem();
+        int amount = itemEntity.getItemStack().getAmount();
+        handlePickup(itemEntity, "Funil/Hopper", null, amount, 0);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onItemDespawn(ItemDespawnEvent event) {
-        handleLoss(event.getEntity(), "despawn");
+        handleLoss(event.getEntity());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -112,23 +126,52 @@ public final class DeathDropTracker implements Listener {
             return;
         }
         if (event.getFinalDamage() >= item.getHealth() || item.getHealth() - event.getFinalDamage() <= 0.0) {
-            handleLoss(item, "destruído");
+            handleLoss(item);
         }
     }
 
-    private void handlePickup(Item itemEntity, String collector) {
-        Long deathLogId = readDeathLogId(itemEntity);
+    private void handlePickup(Item itemEntity, String collector, UUID collectorUuid, int pickedAmount, int remainingOnGround) {
+        if (!itemEntity.getPersistentDataContainer().has(deathLogKey, PersistentDataType.LONG)) {
+            return;
+        }
+        Long deathLogId = itemEntity.getPersistentDataContainer().get(deathLogKey, PersistentDataType.LONG);
         if (deathLogId == null) {
             return;
         }
-        int amount = itemEntity.getItemStack().getAmount();
+
+        ItemStack source = itemEntity.getItemStack();
+        ItemStack clone = source.clone();
+        clone.setAmount(pickedAmount);
+        String label = PickedItemLabel.describe(clone);
+        byte[] itemBytes = clone.serializeAsBytes();
+        long now = System.currentTimeMillis();
+
         DeathDupeState state = state(deathLogId);
-        state.addPickup(collector, amount);
-        database.recordPickupAsync(deathLogId, amount, collector, state);
-        clearTag(itemEntity);
+        state.addPickup(collector, pickedAmount);
+        state.addPickedItemPreview(PickedItemLabel.previewLine(label, collector));
+        database.recordPickupAsync(deathLogId, pickedAmount, collector, state);
+
+        PickedItemEntry entry = new PickedItemEntry(
+                0L,
+                deathLogId,
+                collector,
+                collectorUuid,
+                now,
+                pickedAmount,
+                itemBytes,
+                label
+        );
+        database.recordPickedItemAsync(entry);
+
+        if (remainingOnGround <= 0) {
+            clearTag(itemEntity);
+        }
     }
 
-    private void handleLoss(Item itemEntity, String reason) {
+    private void handleLoss(Item itemEntity) {
+        if (!itemEntity.getPersistentDataContainer().has(deathLogKey, PersistentDataType.LONG)) {
+            return;
+        }
         Long deathLogId = readDeathLogId(itemEntity);
         if (deathLogId == null) {
             return;

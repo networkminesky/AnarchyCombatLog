@@ -1,6 +1,8 @@
 package anarchy.minesky.combatlog.deathlog;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -14,6 +16,7 @@ public final class DeathDupeState {
     private String restoredBy;
     private Long restoredAt;
     private volatile boolean restoring;
+    private final List<String> pickedItemPreviewLines = new ArrayList<>();
 
     public int pickedUpCount() {
         return pickedUpCount;
@@ -37,6 +40,35 @@ public final class DeathDupeState {
 
     public Map<String, Integer> pickedUpBy() {
         return Map.copyOf(pickedUpBy);
+    }
+
+    public synchronized List<String> pickedItemPreviewLines() {
+        return List.copyOf(pickedItemPreviewLines);
+    }
+
+    public synchronized void addPickedItemPreview(String line) {
+        if (line == null || line.isBlank()) {
+            return;
+        }
+        if (pickedItemPreviewLines.size() >= 5) {
+            return;
+        }
+        pickedItemPreviewLines.add(line);
+    }
+
+    public synchronized void loadPreviewLines(List<String> lines) {
+        pickedItemPreviewLines.clear();
+        if (lines == null) {
+            return;
+        }
+        for (String line : lines) {
+            if (line != null && !line.isBlank()) {
+                pickedItemPreviewLines.add(line);
+            }
+            if (pickedItemPreviewLines.size() >= 5) {
+                break;
+            }
+        }
     }
 
     public synchronized void addPickup(String collector, int amount) {
@@ -84,6 +116,7 @@ public final class DeathDupeState {
         pickedUpCount = Math.max(0, pickedUp);
         destroyedCount = Math.max(0, destroyed);
         pickedUpBy.clear();
+        pickedItemPreviewLines.clear();
         if (pickedSummary != null && !pickedSummary.isBlank()) {
             for (String part : pickedSummary.split(";")) {
                 int eq = part.lastIndexOf('=');

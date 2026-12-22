@@ -3,6 +3,7 @@ package anarchy.minesky.combatlog.deathlog;
 import anarchy.minesky.combatlog.AnarchyCombatLog;
 import anarchy.minesky.combatlog.deathlog.DeathModels.DeathDetail;
 import anarchy.minesky.combatlog.deathlog.DeathModels.DeathRow;
+import anarchy.minesky.combatlog.deathlog.DeathModels.PickedItemEntry;
 import anarchy.minesky.combatlog.deathlog.InventoryBlob.Decoded;
 import anarchy.minesky.combatlog.util.MessageUtil;
 import anarchy.minesky.core.api.dialogapi.DialogResponse;
@@ -28,6 +29,8 @@ import java.util.List;
 import java.util.function.BiConsumer;
 
 public final class DeathMenus implements Listener {
+
+    private static final int PICKED_ITEMS_PAGE_SIZE = 45;
 
     private final AnarchyCombatLog plugin;
     private final DeathLogService service;
@@ -66,11 +69,16 @@ public final class DeathMenus implements Listener {
     }
 
     public void openDetail(Player player, long id, String filter, int page) {
-        service.database().detail(id).whenComplete((detail, error) -> player.getScheduler().run(plugin, task -> {
+        service.database().detail(id).thenCompose(detail -> {
+            if (detail == null) {
+                return java.util.concurrent.CompletableFuture.completedFuture(null);
+            }
+            return service.database().pickedItemPreviews(id, 5).thenApply(previews -> new DetailBundle(detail, previews));
+        }).whenComplete((bundle, error) -> player.getScheduler().run(plugin, task -> {
             if (!player.isOnline()) {
                 return;
             }
-            if (error != null || detail == null) {
+            if (error != null || bundle == null) {
                 Texts.feedback(player, service.text("death-log.messages.not-found", "&cEssa morte não existe mais."));
                 openList(player, filter, page);
                 return;
@@ -78,16 +86,33 @@ public final class DeathMenus implements Listener {
             DeathDropTracker tracker = plugin.getDeathDropTracker();
             if (tracker != null) {
                 tracker.hydrate(
-                        detail.id(),
-                        detail.pickedUpCount(),
-                        detail.destroyedCount(),
-                        detail.pickedUpSummary(),
-                        detail.restoredBy(),
-                        detail.restoredAt() > 0L ? detail.restoredAt() : null
+                        bundle.detail().id(),
+                        bundle.detail().pickedUpCount(),
+                        bundle.detail().destroyedCount(),
+                        bundle.detail().pickedUpSummary(),
+                        bundle.detail().restoredBy(),
+                        bundle.detail().restoredAt() > 0L ? bundle.detail().restoredAt() : null
                 );
+                tracker.hydratePreviews(bundle.detail().id(), bundle.previews());
             }
-            renderDetail(player, detail, filter, page);
+            renderDetail(player, bundle.detail(), bundle.previews(), filter, page);
         }, null));
+    }
+
+    public void openPickedItems(Player player, DeathDetail detail, String filter, int detailPage, int pickedPage) {
+        int safePickedPage = Math.max(0, pickedPage);
+        service.database().listPickedItems(detail.id(), PICKED_ITEMS_PAGE_SIZE, safePickedPage * PICKED_ITEMS_PAGE_SIZE)
+                .whenComplete((entries, error) -> player.getScheduler().run(plugin, task -> {
+                    if (!player.isOnline()) {
+                        return;
+                    }
+                    if (error != null || entries == null) {
+                        Texts.feedback(player, service.text("death-log.messages.failed", "&cNão foi possível ler essa morte."));
+                        return;
+                    }
+                    boolean hasNext = entries.size() == PICKED_ITEMS_PAGE_SIZE;
+                    renderPickedItems(player, detail, filter, detailPage, safePickedPage, hasNext, entries);
+                }, null));
     }
 
     @EventHandler
@@ -154,6 +179,33 @@ public final class DeathMenus implements Listener {
                             (staff, data) -> service.copyTo(staff, data.inventory()));
                 }
             }
+            case "picked_open" -> {
+                if (holder instanceof DetailHolder detail) {
+                    if (detail.detail.pickedUpCount() <= 0) {
+                        Texts.feedback(player, service.text(
+                                "death-log.gui.picked-none",
+                                "&7Nenhum item desta morte foi pego do chão."
+                        ));
+                        return;
+                    }
+                    openPickedItems(player, detail.detail, detail.filter, detail.page, 0);
+                }
+            }
+            case "picked_back" -> {
+                if (holder instanceof PickedItemsHolder picked) {
+                    openDetail(player, picked.detail.id(), picked.filter, picked.detailPage);
+                }
+            }
+            case "picked_prev" -> {
+                if (holder instanceof PickedItemsHolder picked && picked.pickedPage > 0) {
+                    openPickedItems(player, picked.detail, picked.filter, picked.detailPage, picked.pickedPage - 1);
+                }
+            }
+            case "picked_next" -> {
+                if (holder instanceof PickedItemsHolder picked && picked.hasNext) {
+                    openPickedItems(player, picked.detail, picked.filter, picked.detailPage, picked.pickedPage + 1);
+                }
+            }
             case "delete" -> {
                 if (holder instanceof DetailHolder detail) {
                     confirm(player, detail, "death-log.gui.confirm-delete-title", "&cApagar morte",
@@ -204,7 +256,7 @@ public final class DeathMenus implements Listener {
         player.openInventory(inventory);
     }
 
-    private void renderDetail(Player player, DeathDetail detail, String filter, int page) {
+    private void renderDetail(Player player, DeathDetail detail, List<String> pickedPreviews, String filter, int page) {
         DetailHolder holder = new DetailHolder(detail, filter, page);
         String title = Texts.fill(service.text("death-log.gui.detail-title", "&8Morte de &f%player%"), "%player%", detail.playerName());
         Inventory inventory = Bukkit.createInventory(holder, 54, MessageUtil.parse(title));
@@ -228,10 +280,76 @@ public final class DeathMenus implements Listener {
                 service.text("death-log.gui.info-name", "&fInformações"),
                 filledLore("death-log.gui.info-lore", detail)));
         inventory.setItem(45, button(Material.ARROW, "back", detail.id(), service.text("death-log.gui.back", "&7Voltar"), List.of()));
+        inventory.setItem(48, button(
+                Material.HOPPER,
+                "picked_open",
+                detail.id(),
+                service.text("death-log.gui.picked-items", "&eItens Pegos do Chão"),
+                pickedButtonLore(detail, pickedPreviews)
+        ));
         inventory.setItem(47, button(Material.LIME_DYE, "restore", detail.id(), service.text("death-log.gui.restore", "&aRestaurar para o jogador"), List.of()));
         inventory.setItem(49, button(Material.CHEST, "copy", detail.id(), service.text("death-log.gui.copy", "&bCopiar para o meu inventário"), List.of()));
         inventory.setItem(51, button(Material.BARRIER, "delete", detail.id(), service.text("death-log.gui.delete", "&cApagar morte"), List.of()));
         player.openInventory(inventory);
+    }
+
+    private void renderPickedItems(
+            Player player,
+            DeathDetail detail,
+            String filter,
+            int detailPage,
+            int pickedPage,
+            boolean hasNext,
+            List<PickedItemEntry> entries
+    ) {
+        PickedItemsHolder holder = new PickedItemsHolder(detail, filter, detailPage, pickedPage, hasNext);
+        String title = Texts.fill(
+                service.text("death-log.gui.picked-title", "&8Itens pegos — &f%player%"),
+                "%player%", detail.playerName()
+        );
+        Inventory inventory = Bukkit.createInventory(holder, 54, MessageUtil.parse(title));
+        holder.inventory = inventory;
+        for (int i = 0; i < entries.size() && i < PICKED_ITEMS_PAGE_SIZE; i++) {
+            PickedItemEntry entry = entries.get(i);
+            String time = service.formatTime(entry.pickedAt());
+            inventory.setItem(i, PickedItemDisplay.displayStack(entry, time));
+        }
+        inventory.setItem(45, button(Material.ARROW, "picked_back", detail.id(),
+                service.text("death-log.gui.picked-back", "&7Voltar à morte"), List.of()));
+        if (pickedPage > 0) {
+            inventory.setItem(46, button(Material.ARROW, "picked_prev", detail.id(),
+                    service.text("death-log.gui.previous", "&ePágina anterior"), List.of()));
+        }
+        if (hasNext) {
+            inventory.setItem(53, button(Material.ARROW, "picked_next", detail.id(),
+                    service.text("death-log.gui.next", "&ePróxima página"), List.of()));
+        }
+        player.openInventory(inventory);
+    }
+
+    private List<String> pickedButtonLore(DeathDetail detail, List<String> previews) {
+        List<String> lore = new ArrayList<>();
+        if (detail.pickedUpCount() <= 0) {
+            lore.add(service.text("death-log.gui.picked-none", "&7Nenhum item desta morte foi pego do chão."));
+            return lore;
+        }
+        lore.add(Texts.fill(
+                service.text("death-log.gui.picked-total", "&7Total (unidades): &f%count%"),
+                "%count%", Integer.toString(detail.pickedUpCount())
+        ));
+        if (previews == null || previews.isEmpty()) {
+            DeathDupeState state = plugin.getDeathDropTracker() != null
+                    ? plugin.getDeathDropTracker().state(detail.id())
+                    : null;
+            if (state != null && !state.pickedItemPreviewLines().isEmpty()) {
+                lore.addAll(state.pickedItemPreviewLines());
+            }
+        } else {
+            lore.addAll(previews);
+        }
+        lore.add("");
+        lore.add(service.text("death-log.gui.picked-open-hint", "&eClique para abrir a lista completa"));
+        return lore;
     }
 
     private ItemStack head(DeathRow row) {
@@ -390,33 +508,45 @@ public final class DeathMenus implements Listener {
         DeathDupeState state = plugin.getDeathDropTracker() != null
                 ? plugin.getDeathDropTracker().state(detail.id())
                 : new DeathDupeState();
-        StringBuilder body = new StringBuilder();
-        body.append(Texts.fill(
-                service.text("death-log.gui.confirm-restore-body", "&7Substituir o inventário de &f%player%&7 por esta morte?"),
-                "%player%", detail.playerName()
-        ));
-        if (detail.pickedUpCount() > 0 || state.pickedUpCount() > 0) {
-            int count = Math.max(detail.pickedUpCount(), state.pickedUpCount());
-            String who = state.summaryCollectors(5);
-            if (who.isBlank()) {
-                who = formatSummary(detail.pickedUpSummary());
-            }
-            body.append("\n\n&e&lALERTA ANTI-DUPE: &c").append(count)
-                    .append(" itens desta morte já foram pegos do chão por: &f").append(who)
-                    .append("\n&cDevolver pode duplicar itens!");
-        }
-        if (detail.restored() || state.alreadyRestored()) {
-            String staff = detail.restoredBy() != null ? detail.restoredBy() : state.restoredBy();
-            body.append("\n\n&c&lALERTA: &7Os itens desta morte já foram devolvidos anteriormente por &f")
-                    .append(staff != null ? staff : "?").append("&7!");
-        }
         player.closeInventory();
-        String finalBody = body.toString();
-        player.getScheduler().run(plugin, task -> MineSkyDialog.builder(service.text("death-log.gui.confirm-restore-title", "&aRestaurar inventário"))
-                .body(finalBody)
-                .button(service.text("death-log.gui.confirm-yes", "&aConfirmar"), staff -> service.restore(staff, detail))
-                .button(service.text("death-log.gui.confirm-no", "&cCancelar"), staff -> renderDetail(staff, detail, holder.filter, holder.page))
-                .show(player), null);
+        service.database().pickedItemPreviews(detail.id(), 5).whenComplete((previews, error) -> player.getScheduler().run(plugin, task -> {
+            if (!player.isOnline()) {
+                return;
+            }
+            StringBuilder body = new StringBuilder();
+            body.append(Texts.fill(
+                    service.text("death-log.gui.confirm-restore-body", "&7Substituir o inventário de &f%player%&7 por esta morte?"),
+                    "%player%", detail.playerName()
+            ));
+            if (detail.pickedUpCount() > 0 || state.pickedUpCount() > 0) {
+                int count = Math.max(detail.pickedUpCount(), state.pickedUpCount());
+                String who = state.summaryCollectors(5);
+                if (who.isBlank()) {
+                    who = formatSummary(detail.pickedUpSummary());
+                }
+                body.append("\n\n&e&lALERTA ANTI-DUPE: &c").append(count)
+                        .append(" unidades desta morte já foram pegas do chão por: &f").append(who)
+                        .append("\n&cDevolver pode duplicar itens!");
+                if (previews != null && !previews.isEmpty()) {
+                    body.append("\n&7Exemplos:");
+                    for (String line : previews) {
+                        body.append("\n&8").append(line);
+                    }
+                }
+            }
+            if (detail.restored() || state.alreadyRestored()) {
+                String staff = detail.restoredBy() != null ? detail.restoredBy() : state.restoredBy();
+                body.append("\n\n&c&lALERTA: &7Os itens desta morte já foram devolvidos anteriormente por &f")
+                        .append(staff != null ? staff : "?").append("&7!");
+            }
+            String finalBody = body.toString();
+            MineSkyDialog.builder(service.text("death-log.gui.confirm-restore-title", "&aRestaurar inventário"))
+                    .body(finalBody)
+                    .button(service.text("death-log.gui.confirm-yes", "&aConfirmar"), staff -> service.restore(staff, detail))
+                    .button(service.text("death-log.gui.confirm-no", "&cCancelar"), staff ->
+                            openDetail(staff, detail.id(), holder.filter, holder.page))
+                    .show(player);
+        }, null));
     }
 
     private void confirm(Player player, DetailHolder holder, String titlePath, String titleFallback, String bodyPath, String bodyFallback, BiConsumer<Player, DeathDetail> action) {
@@ -425,8 +555,11 @@ public final class DeathMenus implements Listener {
         player.getScheduler().run(plugin, task -> MineSkyDialog.builder(service.text(titlePath, titleFallback))
                 .body(body)
                 .button(service.text("death-log.gui.confirm-yes", "&aConfirmar"), staff -> action.accept(staff, holder.detail))
-                .button(service.text("death-log.gui.confirm-no", "&cCancelar"), staff -> renderDetail(staff, holder.detail, holder.filter, holder.page))
+                .button(service.text("death-log.gui.confirm-no", "&cCancelar"), staff -> openDetail(staff, holder.detail.id(), holder.filter, holder.page))
                 .show(player), null);
+    }
+
+    private record DetailBundle(DeathDetail detail, List<String> previews) {
     }
 
     private interface DeathHolder extends InventoryHolder {
@@ -460,6 +593,28 @@ public final class DeathMenus implements Listener {
             this.detail = detail;
             this.filter = filter;
             this.page = page;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static final class PickedItemsHolder implements DeathHolder {
+        private final DeathDetail detail;
+        private final String filter;
+        private final int detailPage;
+        private final int pickedPage;
+        private final boolean hasNext;
+        private Inventory inventory;
+
+        private PickedItemsHolder(DeathDetail detail, String filter, int detailPage, int pickedPage, boolean hasNext) {
+            this.detail = detail;
+            this.filter = filter;
+            this.detailPage = detailPage;
+            this.pickedPage = pickedPage;
+            this.hasNext = hasNext;
         }
 
         @Override
